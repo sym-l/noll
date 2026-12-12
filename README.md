@@ -1,5 +1,7 @@
 # NOLL
 
+<img src="docs/noll.png" alt="NOLL logo" width="96">
+
 NOLL is an experimental, statically typed systems programming
 language with a native x86-64 compiler written in C11. It has no
 dependencies beyond the C standard library, libm, and (for the
