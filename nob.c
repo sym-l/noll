@@ -5,7 +5,7 @@
 #define SRC_FOLDER "src"
 #define BUILD_FOLDER "build"
 #define OBJ_FOLDER BUILD_FOLDER "/obj"
-#define BIN_OUTPUT BUILD_FOLDER "/sym"
+#define BIN_OUTPUT BUILD_FOLDER "/noll"
 
 static Nob_File_Paths sources = {0};
 static Nob_File_Paths core_sources = {0};
@@ -160,9 +160,9 @@ int main(int argc, char **argv) {
   }
 
   {
-    const char *runtime_src = "runtime/sym_runtime.c";
-    const char *runtime_obj = OBJ_FOLDER "/sym_runtime.o";
-    const char *runtime_deps[] = {runtime_src, "include/sym_runtime.h"};
+    const char *runtime_src = "runtime/noll_runtime.c";
+    const char *runtime_obj = OBJ_FOLDER "/noll_runtime.o";
+    const char *runtime_deps[] = {runtime_src, "include/noll_runtime.h"};
     if (nob_needs_rebuild(runtime_obj, runtime_deps, 2)) {
       Nob_Cmd cmd = {0};
       nob_cc(&cmd);
@@ -171,16 +171,12 @@ int main(int argc, char **argv) {
         return 1;
       }
       Nob_Cmd ar_cmd = {0};
-      nob_cmd_append(&ar_cmd, "ar", "rcs", BUILD_FOLDER "/libsymruntime.a", runtime_obj);
+      nob_cmd_append(&ar_cmd, "ar", "rcs", BUILD_FOLDER "/libnollruntime.a", runtime_obj);
       if (!nob_cmd_run(&ar_cmd)) {
         return 1;
       }
     }
-    if (needs_link || !nob_file_exists(BUILD_FOLDER "/symc")) {
-      if (!nob_copy_file(BIN_OUTPUT, BUILD_FOLDER "/symc")) {
-        return 1;
-      }
-    }
+    /* BIN_OUTPUT is already build/noll. */
   }
 
   if (do_test) {

@@ -1,5 +1,5 @@
 /* Layout reference values from the system C compiler, printed for
- * comparison with sym's sizeof/alignof/offsetof in the driver test. */
+ * comparison with noll's sizeof/alignof/offsetof in the driver test. */
 #include <stddef.h>
 #include <stdio.h>
 

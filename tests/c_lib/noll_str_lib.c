@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 /* Real C string/char fixtures compiled with the system compiler.
- * sym passes string-literal pointers and char values across the
+ * noll passes string-literal pointers and char values across the
  * extern "C" boundary in both directions. */
 int64_t str_len(const char *s){ return (int64_t)strlen(s); }
 int32_t str_puts(const char *s){ return puts(s); }

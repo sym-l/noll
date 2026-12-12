@@ -140,7 +140,7 @@ typedef struct {
     uint64_t offset;
     uint64_t info;
     int64_t addend;
-    int sym_index;
+    int noll_index;
 } ElfReloc;
 X86ElfStatus x86_elf_write_as(const X86EmittedModule *emitted, const X86MachineModule *machine, const char *entry_name, uint8_t **out_data, size_t *out_size){
     if (out_data)
@@ -191,14 +191,14 @@ X86ElfStatus x86_elf_write_as(const X86EmittedModule *emitted, const X86MachineM
         }
     }
     /* Build symbol list: null, sections, locals, globals, undefined */
-    #define PUSH_SYMBOL(sym_value) do { \
+    #define PUSH_SYMBOL(noll_value) do { \
         if (symbol_count == symbol_capacity){ \
             size_t next_cap = symbol_capacity ? symbol_capacity * 2 : 16; \
             ElfSymbol *next_syms = realloc(symbols, next_cap * sizeof(*next_syms)); \
             if (!next_syms){ status = X86_ELF_OUT_OF_MEMORY; break; } \
             symbols = next_syms; symbol_capacity = next_cap; \
         } \
-        symbols[symbol_count++] = (sym_value); \
+        symbols[symbol_count++] = (noll_value); \
     } while (0)
     if (status == X86_ELF_OK){
         ElfSymbol null_sym;
@@ -226,15 +226,15 @@ X86ElfStatus x86_elf_write_as(const X86EmittedModule *emitted, const X86MachineM
             status = X86_ELF_INVALID_MODULE;
             break;
         }
-        ElfSymbol sym;
-        memset(&sym, 0, sizeof(sym));
-        sym.name = function->name;
-        sym.info = (unsigned char)((STB_LOCAL << 4) | STT_FUNC);
-        sym.shndx = 1;
-        sym.value = emitted_fn->offset;
-        sym.size = emitted_fn->size;
-        sym.function_id = function->id;
-        PUSH_SYMBOL(sym);
+        ElfSymbol noll;
+        memset(&noll, 0, sizeof(noll));
+        noll.name = function->name;
+        noll.info = (unsigned char)((STB_LOCAL << 4) | STT_FUNC);
+        noll.shndx = 1;
+        noll.value = emitted_fn->offset;
+        noll.size = emitted_fn->size;
+        noll.function_id = function->id;
+        PUSH_SYMBOL(noll);
     }
     size_t first_global = symbol_count;
     for (size_t f = 0; f < machine->function_count && status == X86_ELF_OK; f++){
@@ -246,15 +246,15 @@ X86ElfStatus x86_elf_write_as(const X86EmittedModule *emitted, const X86MachineM
             status = X86_ELF_INVALID_MODULE;
             break;
         }
-        ElfSymbol sym;
-        memset(&sym, 0, sizeof(sym));
-        sym.name = entry_name ? entry_name : function->name;
-        sym.info = (unsigned char)((STB_GLOBAL << 4) | STT_FUNC);
-        sym.shndx = 1;
-        sym.value = emitted_fn->offset;
-        sym.size = emitted_fn->size;
-        sym.function_id = function->id;
-        PUSH_SYMBOL(sym);
+        ElfSymbol noll;
+        memset(&noll, 0, sizeof(noll));
+        noll.name = entry_name ? entry_name : function->name;
+        noll.info = (unsigned char)((STB_GLOBAL << 4) | STT_FUNC);
+        noll.shndx = 1;
+        noll.value = emitted_fn->offset;
+        noll.size = emitted_fn->size;
+        noll.function_id = function->id;
+        PUSH_SYMBOL(noll);
     }
     if (status == X86_ELF_OK){
         for (size_t i = 0; i < emitted->relocation_count; i++){
@@ -276,13 +276,13 @@ X86ElfStatus x86_elf_write_as(const X86EmittedModule *emitted, const X86MachineM
                         exists = 1;
                 }
                 if (!exists){
-                    ElfSymbol sym;
-                    memset(&sym, 0, sizeof(sym));
-                    sym.name = reloc->symbol;
-                    sym.info = (unsigned char)((STB_GLOBAL << 4) | STT_FUNC);
-                    sym.shndx = SHN_UNDEF;
-                    sym.function_id = -1;
-                    PUSH_SYMBOL(sym);
+                    ElfSymbol noll;
+                    memset(&noll, 0, sizeof(noll));
+                    noll.name = reloc->symbol;
+                    noll.info = (unsigned char)((STB_GLOBAL << 4) | STT_FUNC);
+                    noll.shndx = SHN_UNDEF;
+                    noll.function_id = -1;
+                    PUSH_SYMBOL(noll);
                     if (status != X86_ELF_OK)
                         break;
                 }
@@ -315,40 +315,40 @@ X86ElfStatus x86_elf_write_as(const X86EmittedModule *emitted, const X86MachineM
                     status = X86_ELF_OVERFLOW;
                     break;
                 }
-                out_reloc->sym_index = 2;
+                out_reloc->noll_index = 2;
                 out_reloc->info = ((uint64_t)2 << 32) | R_X86_64_PC32;
                 out_reloc->addend = (int64_t)entry_offset - 4;
             } else if (reloc->type == X86_RELOC_STR_PC32){
                 /* constant_index holds the absolute .rodata offset. */
-                out_reloc->sym_index = 2;
+                out_reloc->noll_index = 2;
                 out_reloc->info = ((uint64_t)2 << 32) | R_X86_64_PC32;
                 out_reloc->addend = (int64_t)reloc->constant_index - 4;
             } else {
-                int sym_index = -1;
+                int noll_index = -1;
                 int elf_type = reloc->type == X86_RELOC_FUNC_PC32 ? R_X86_64_PC32 : R_X86_64_PLT32;
                 if (reloc->function_id >= 0){
-                    sym_index = symbol_index_for_function(symbols, symbol_count, reloc->function_id);
-                    if (sym_index < 0){
+                    noll_index = symbol_index_for_function(symbols, symbol_count, reloc->function_id);
+                    if (noll_index < 0){
                         status = X86_ELF_INVALID_RELOCATION;
                         break;
                     }
-                    int is_global = (symbols[sym_index].info >> 4) == STB_GLOBAL;
+                    int is_global = (symbols[noll_index].info >> 4) == STB_GLOBAL;
                     if (reloc->type != X86_RELOC_FUNC_PC32)
                         elf_type = is_global ? R_X86_64_PLT32 : R_X86_64_PC32;
                 } else {
                     for (size_t s = 0; s < symbol_count; s++){
                         if (symbols[s].name && reloc->symbol && strcmp(symbols[s].name, reloc->symbol) == 0 && symbols[s].shndx == SHN_UNDEF){
-                            sym_index = (int)s;
+                            noll_index = (int)s;
                             break;
                         }
                     }
-                    if (sym_index < 0){
+                    if (noll_index < 0){
                         status = X86_ELF_INVALID_RELOCATION;
                         break;
                     }
                 }
-                out_reloc->sym_index = sym_index;
-                out_reloc->info = ((uint64_t)(uint32_t)sym_index << 32) | (uint32_t)elf_type;
+                out_reloc->noll_index = noll_index;
+                out_reloc->info = ((uint64_t)(uint32_t)noll_index << 32) | (uint32_t)elf_type;
                 out_reloc->addend = -4;
             }
         }
@@ -614,9 +614,9 @@ X86ElfStatus x86_elf_validate(const uint8_t *data, size_t size){
         for (size_t off = rela_offset; off < rela_offset + rela_size; off += 24){
             uint64_t r_offset = get_u64(data, off);
             uint64_t r_info = get_u64(data, off + 8);
-            uint32_t sym_index = (uint32_t)(r_info >> 32);
+            uint32_t noll_index = (uint32_t)(r_info >> 32);
             uint32_t type = (uint32_t)r_info;
-            if (sym_index >= symbol_count)
+            if (noll_index >= symbol_count)
                 return X86_ELF_INVALID_OBJECT;
             if (type != R_X86_64_PC32 && type != R_X86_64_PLT32)
                 return X86_ELF_INVALID_OBJECT;

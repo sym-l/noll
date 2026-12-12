@@ -135,11 +135,23 @@ static int bit_test(const unsigned long long *bits, size_t column){
     return (int)((bits[column / 64] >> (column % 64)) & 1ULL);
 }
 static MirLivenessStatus set_from_bits(const unsigned long long *bits, const int *ids, size_t reg_count, MirRegisterSet *out){
+    /* Sparse extraction: live sets are small compared to the
+     * register count, so iterate set bits per word only. */
+    static const int debruijn[64] = {
+        0, 1, 59, 2, 60, 40, 54, 3, 61, 32, 49, 41, 55, 19, 35, 4,
+        62, 52, 30, 33, 50, 12, 14, 42, 56, 16, 27, 20, 36, 23, 44, 5,
+        63, 58, 39, 53, 31, 48, 18, 34, 51, 29, 11, 13, 15, 26, 22, 43,
+        57, 38, 47, 17, 28, 10, 25, 21, 37, 46, 9, 24, 45, 8, 7, 6
+    };
     memset(out, 0, sizeof(*out));
+    size_t words = (reg_count + 63) / 64;
     size_t count = 0;
-    for (size_t i = 0; i < reg_count; i++){
-        if (bit_test(bits, i))
+    for (size_t w = 0; w < words; w++){
+        unsigned long long word = bits[w];
+        while (word){
+            word &= word - 1;
             count++;
+        }
     }
     if (!count)
         return MIR_LIVENESS_OK;
@@ -147,12 +159,19 @@ static MirLivenessStatus set_from_bits(const unsigned long long *bits, const int
     if (!registers)
         return MIR_LIVENESS_OUT_OF_MEMORY;
     size_t next = 0;
-    for (size_t i = 0; i < reg_count; i++){
-        if (bit_test(bits, i))
-            registers[next++] = ids[i];
+    for (size_t w = 0; w < words; w++){
+        unsigned long long word = bits[w];
+        while (word){
+            unsigned long long low = word & (~word + 1ULL);
+            int bit = debruijn[(low * 0x03F566ED27179461ULL) >> 58];
+            word ^= low;
+            size_t column = w * 64 + (size_t)bit;
+            if (column < reg_count)
+                registers[next++] = ids[column];
+        }
     }
     out->registers = registers;
-    out->register_count = count;
+    out->register_count = next;
     return MIR_LIVENESS_OK;
 }
 static void register_set_free(MirRegisterSet *set){
@@ -546,24 +565,79 @@ static MirLivenessStatus analyze_function(const MirFunction *function, MirFuncti
             if (status == MIR_LIVENESS_OK)
                 status = set_from_bits(&after_bits[i * words], ids, reg_count, &block_out->instructions[i].live_after);
         }
-        for (size_t column = 0; column < reg_count && status == MIR_LIVENESS_OK; column++){
-            size_t run_start = 0;
-            int in_run = 0;
-            for (size_t i = 0; i < count; i++){
-                int during = bit_test(&before_bits[i * words], column) || bit_test(&after_bits[i * words], column);
-                size_t position = block->start_index + i;
-                if (during && !in_run){
-                    in_run = 1;
-                    run_start = position;
-                } else if (!during && in_run){
-                    status = append_segment(&out->registers[column], run_start, position);
-                    in_run = 0;
-                    if (status != MIR_LIVENESS_OK)
-                        break;
-                }
+        {
+            /* Segment building by touched-column tracking instead
+             * of scanning every register at every instruction. */
+            static const int debruijn[64] = {
+                0, 1, 59, 2, 60, 40, 54, 3, 61, 32, 49, 41, 55, 19, 35, 4,
+                62, 52, 30, 33, 50, 12, 14, 42, 56, 16, 27, 20, 36, 23, 44, 5,
+                63, 58, 39, 53, 31, 48, 18, 34, 51, 29, 11, 13, 15, 26, 22, 43,
+                57, 38, 47, 17, 28, 10, 25, 21, 37, 46, 9, 24, 45, 8, 7, 6
+            };
+            size_t *run_start = malloc(reg_count * sizeof(*run_start));
+            int *last_seen = malloc(reg_count * sizeof(*last_seen));
+            int *active_list = malloc(reg_count * sizeof(*active_list));
+            unsigned char *is_active = calloc(reg_count, sizeof(*is_active));
+            if (!run_start || !last_seen || !active_list || !is_active){
+                free(run_start);
+                free(last_seen);
+                free(active_list);
+                free(is_active);
+                free(before_bits);
+                free(after_bits);
+                free(current);
+                return MIR_LIVENESS_OUT_OF_MEMORY;
             }
-            if (status == MIR_LIVENESS_OK && in_run)
-                status = append_segment(&out->registers[column], run_start, block->start_index + count);
+            for (size_t c = 0; c < reg_count; c++)
+                last_seen[c] = -1;
+            size_t active_count = 0;
+            for (size_t i = 0; i < count && status == MIR_LIVENESS_OK; i++){
+                size_t position = block->start_index + i;
+                for (size_t w = 0; w < words; w++){
+                    unsigned long long word = before_bits[i * words + w] | after_bits[i * words + w];
+                    while (word){
+                        unsigned long long low = word & (~word + 1ULL);
+                        int bit = debruijn[(low * 0x03F566ED27179461ULL) >> 58];
+                        word ^= low;
+                        size_t column = w * 64 + (size_t)bit;
+                        if (column >= reg_count)
+                            continue;
+                        last_seen[column] = (int)i;
+                        if (!is_active[column]){
+                            is_active[column] = 1;
+                            run_start[column] = position;
+                            active_list[active_count++] = (int)column;
+                        }
+                    }
+                }
+                size_t kept = 0;
+                for (size_t r = 0; r < active_count; r++){
+                    int column = active_list[r];
+                    if (last_seen[column] == (int)i){
+                        active_list[kept++] = column;
+                    } else {
+                        status = append_segment(&out->registers[column], run_start[column], position);
+                        is_active[column] = 0;
+                        if (status != MIR_LIVENESS_OK)
+                            break;
+                    }
+                }
+                active_count = kept;
+            }
+            for (size_t r = 0; r < active_count && status == MIR_LIVENESS_OK; r++){
+                int column = active_list[r];
+                status = append_segment(&out->registers[column], run_start[column], block->start_index + count);
+            }
+            free(run_start);
+            free(last_seen);
+            free(active_list);
+            free(is_active);
+            if (status != MIR_LIVENESS_OK){
+                free(before_bits);
+                free(after_bits);
+                free(current);
+                return status;
+            }
         }
         free(before_bits);
         free(after_bits);

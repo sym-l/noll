@@ -5,7 +5,7 @@
 #ifndef AST_H
 #define AST_H
 #include <stddef.h>
-#include "sym_types.h"
+#include "noll_types.h"
 typedef enum {
     EXPR_NUMBER,
     EXPR_BOOL,
@@ -67,7 +67,7 @@ struct Expr {
         struct { Expr *base; Expr *index; } index;
         struct { Expr *base; char *field; } field;
         struct { int nominal_id; char **field_names; Expr **values; size_t field_count; } struct_init;
-        struct { SymTypeRef type; int mode; char *field_name; } type_size;
+        struct { NollTypeRef type; int mode; char *field_name; } type_size;
         struct { Expr **elements; size_t element_count; } array_init;
         struct { char *name; } symbol;
         struct { unsigned char value; } character;
@@ -113,14 +113,14 @@ struct Stmt {
         struct {
             char *name;
             Expr *initializer;
-            SymTypeRef type;
+            NollTypeRef type;
         } let;
         struct {
             char *name;
             char **parameters;
             size_t parameter_count;
-            SymTypeRef *parameter_types;
-            SymTypeRef return_type;
+            NollTypeRef *parameter_types;
+            NollTypeRef return_type;
             Stmt *body;
         } function;
         struct {
@@ -155,7 +155,7 @@ struct Stmt {
             int nominal_id;
             int is_union;
             int is_enum;
-            SymType underlying;
+            NollType underlying;
         } aggregate;
         struct {
             Expr *condition;
@@ -183,19 +183,19 @@ Expr *expr_index(Expr *base, Expr *index);
 Expr *expr_array_init(Expr **elements, size_t element_count);
 Expr *expr_field(Expr *base, const char *field, size_t field_length);
 Expr *expr_struct_init(int nominal_id, char **field_names, Expr **values, size_t field_count);
-Expr *expr_type_size(SymTypeRef type, int mode, const char *field_name, size_t field_length);
+Expr *expr_type_size(NollTypeRef type, int mode, const char *field_name, size_t field_length);
 void expr_free(Expr *expr);
 Stmt *stmt_expression(Expr *expression);
 Stmt *stmt_let(const char *name, size_t length, Expr *initializer);
 Stmt *stmt_function(const char *name, size_t length, char **parameters, size_t parameter_count, Stmt *body);
-Stmt *stmt_extern_decl(const char *name, size_t length, char **parameters, size_t parameter_count, SymTypeRef *parameter_types, SymTypeRef return_type);
+Stmt *stmt_extern_decl(const char *name, size_t length, char **parameters, size_t parameter_count, NollTypeRef *parameter_types, NollTypeRef return_type);
 Stmt *stmt_block(Stmt **statements, size_t statement_count);
 Stmt *stmt_if(Expr *condition, Stmt *then_branch, Stmt *else_branch);
 Stmt *stmt_assign(const char *name, size_t length, Expr *value);
 Stmt *stmt_assign_deref(Expr *pointer, Expr *value);
 Stmt *stmt_assign_index(Expr *base, Expr *index, Expr *value);
 Stmt *stmt_assign_field(Expr *base, const char *field, size_t field_length, Expr *value);
-Stmt *stmt_aggregate_decl(const char *name, size_t length, int nominal_id, int is_union, int is_enum, SymType underlying);
+Stmt *stmt_aggregate_decl(const char *name, size_t length, int nominal_id, int is_union, int is_enum, NollType underlying);
 Stmt *stmt_while(Expr *condition, Stmt *body);
 Stmt *stmt_return(Expr *value);
 Stmt *stmt_for(Stmt *init, Expr *condition, Stmt *step, Stmt *body);

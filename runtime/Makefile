@@ -2,15 +2,15 @@ CC ?= cc
 AR ?= ar
 CFLAGS ?= -O2 -fPIC -Wall -Wextra -std=c11
 
-all: libsymruntime.a
+all: libnollruntime.a
 
-sym_runtime.o: sym_runtime.c ../include/sym_runtime.h
-	$(CC) $(CFLAGS) -c sym_runtime.c -o sym_runtime.o
+noll_runtime.o: noll_runtime.c ../include/noll_runtime.h
+	$(CC) $(CFLAGS) -c noll_runtime.c -o noll_runtime.o
 
-libsymruntime.a: sym_runtime.o
-	$(AR) rcs libsymruntime.a sym_runtime.o
+libnollruntime.a: noll_runtime.o
+	$(AR) rcs libnollruntime.a noll_runtime.o
 
 clean:
-	rm -f sym_runtime.o libsymruntime.a
+	rm -f noll_runtime.o libnollruntime.a
 
 .PHONY: all clean

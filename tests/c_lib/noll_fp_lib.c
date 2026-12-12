@@ -4,9 +4,9 @@
  */
 #include <stdint.h>
 /* Real C function-pointer fixtures compiled with the system
- * compiler. Both directions cross the ABI boundary: sym passes
+ * compiler. Both directions cross the ABI boundary: noll passes
  * its own functions to C (which calls them), and C hands its
- * function pointers to sym (which calls them back). */
+ * function pointers to noll (which calls them back). */
 typedef int64_t (*FpBinop)(int64_t, int64_t);
 typedef double (*FpDbl)(double);
 struct FpP { int64_t x, y; };

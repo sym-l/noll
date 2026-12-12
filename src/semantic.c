@@ -69,8 +69,8 @@ static SemanticStatus analyze_expr(const Expr *expr, const Environment *scope, S
     case EXPR_FIELD: {
         if (expr->as.field.base->kind == EXPR_SYMBOL){
             const char *base_name = expr->as.field.base->as.symbol.name;
-            int nominal_id = base_name ? sym_types_find(base_name, strlen(base_name)) : -1;
-            const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
+            int nominal_id = base_name ? noll_types_find(base_name, strlen(base_name)) : -1;
+            const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
             if (entry && entry->is_enum && !scope_has_variable(scope, base_name))
                 return SEMANTIC_OK;
         }

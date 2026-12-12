@@ -108,8 +108,8 @@ static void test_minimal_object(void){
     assert(data[0] == 0x7F && data[1] == 'E' && data[4] == 2 && data[5] == 1);
     char path[512];
     char out_path[512];
-    tmp_path(path, sizeof(path), "sym_elf_empty.o");
-    tmp_path(out_path, sizeof(out_path), "sym_elf_empty.txt");
+    tmp_path(path, sizeof(path), "noll_elf_empty.o");
+    tmp_path(out_path, sizeof(out_path), "noll_elf_empty.txt");
     assert(write_file(path, data, size));
     char cmd[4096];
     snprintf(cmd, sizeof(cmd), "readelf -h -S %s > %s 2>&1", path, out_path);
@@ -128,8 +128,8 @@ static void test_single_and_multiple_functions(void){
     char path[512];
     char out_path[512];
     char cmd[4096];
-    tmp_path(path, sizeof(path), "sym_elf_single.o");
-    tmp_path(out_path, sizeof(out_path), "sym_elf_single.txt");
+    tmp_path(path, sizeof(path), "noll_elf_single.o");
+    tmp_path(out_path, sizeof(out_path), "noll_elf_single.txt");
     assert(write_file(path, pipeline.elf, pipeline.elf_size));
     snprintf(cmd, sizeof(cmd), "readelf -h -S %s > %s 2>&1", path, out_path);
     assert(system(cmd) == 0);
@@ -141,8 +141,8 @@ static void test_single_and_multiple_functions(void){
     assert(file_contains(out_path, "GLOBAL"));
     pipeline_free(&pipeline);
     pipeline = run_pipeline("{ fn fact(n) { if (n <= 1) { return 1 } return n * fact(n - 1) } fact(6) }");
-    tmp_path(path, sizeof(path), "sym_elf_fact.o");
-    tmp_path(out_path, sizeof(out_path), "sym_elf_fact.txt");
+    tmp_path(path, sizeof(path), "noll_elf_fact.o");
+    tmp_path(out_path, sizeof(out_path), "noll_elf_fact.txt");
     assert(write_file(path, pipeline.elf, pipeline.elf_size));
     snprintf(cmd, sizeof(cmd), "readelf -r %s > %s 2>&1", path, out_path);
     assert(system(cmd) == 0);
@@ -155,18 +155,18 @@ static void test_external_helper_and_constants(void){
     char path[512];
     char out_path[512];
     char cmd[4096];
-    tmp_path(path, sizeof(path), "sym_elf_pow.o");
-    tmp_path(out_path, sizeof(out_path), "sym_elf_pow.txt");
+    tmp_path(path, sizeof(path), "noll_elf_pow.o");
+    tmp_path(out_path, sizeof(out_path), "noll_elf_pow.txt");
     assert(write_file(path, pipeline.elf, pipeline.elf_size));
     snprintf(cmd, sizeof(cmd), "readelf -s -r %s > %s 2>&1", path, out_path);
     assert(system(cmd) == 0);
-    assert(file_contains(out_path, "sym_pow"));
+    assert(file_contains(out_path, "noll_pow"));
     assert(file_contains(out_path, "UND"));
     assert(file_contains(out_path, "R_X86_64_PLT32"));
     pipeline_free(&pipeline);
     pipeline = run_pipeline("{ let a = 1.5; let b = 2.25; a + b }");
-    tmp_path(path, sizeof(path), "sym_elf_const.o");
-    tmp_path(out_path, sizeof(out_path), "sym_elf_const.txt");
+    tmp_path(path, sizeof(path), "noll_elf_const.o");
+    tmp_path(out_path, sizeof(out_path), "noll_elf_const.txt");
     assert(write_file(path, pipeline.elf, pipeline.elf_size));
     snprintf(cmd, sizeof(cmd), "readelf -r -x .rodata %s > %s 2>&1", path, out_path);
     assert(system(cmd) == 0);
@@ -211,9 +211,9 @@ static void test_invalid_and_determinism(void){
 }
 #if defined(__x86_64__) && defined(__linux__)
 static const char *runtime_source_path(void){
-    if (access("runtime/sym_runtime.c", F_OK) == 0)
-        return "runtime/sym_runtime.c";
-    return "../runtime/sym_runtime.c";
+    if (access("runtime/noll_runtime.c", F_OK) == 0)
+        return "runtime/noll_runtime.c";
+    return "../runtime/noll_runtime.c";
 }
 typedef double (*DoubleFn)(void);
 static void test_link_and_execute(void){
@@ -226,33 +226,33 @@ static void test_link_and_execute(void){
     char rt_lib[512];
     char cmd[2048];
     const char *rt_src = runtime_source_path();
-    snprintf(rt_obj, sizeof(rt_obj), "%.400s/sym_elf_runtime.o", dir);
-    snprintf(rt_lib, sizeof(rt_lib), "%.400s/libsymruntime_test.a", dir);
+    snprintf(rt_obj, sizeof(rt_obj), "%.400s/noll_elf_runtime.o", dir);
+    snprintf(rt_lib, sizeof(rt_lib), "%.400s/libnollruntime_test.a", dir);
     snprintf(cmd, sizeof(cmd), "cc -O2 -fPIC -std=c11 -c %s -o %s && ar rcs %s %s", rt_src, rt_obj, rt_lib, rt_obj);
     assert(system(cmd) == 0);
     Pipeline pipeline = run_pipeline("{ fn fact(n) { if (n <= 1) { return 1 } return n * fact(n - 1) } fact(6) }");
-    snprintf(obj_path, sizeof(obj_path), "%.400s/sym_elf_fact_link.o", dir);
-    snprintf(lib_path, sizeof(lib_path), "%.400s/sym_elf_fact.so", dir);
+    snprintf(obj_path, sizeof(obj_path), "%.400s/noll_elf_fact_link.o", dir);
+    snprintf(lib_path, sizeof(lib_path), "%.400s/noll_elf_fact.so", dir);
     assert(write_file(obj_path, pipeline.elf, pipeline.elf_size));
     snprintf(cmd, sizeof(cmd), "cc -shared %s %s -lm -o %s", obj_path, rt_lib, lib_path);
     assert(system(cmd) == 0);
     void *handle = dlopen(lib_path, RTLD_NOW);
     assert(handle != NULL);
     DoubleFn main_fn = NULL;
-    { void *sym = dlsym(handle, "main"); memcpy(&main_fn, &sym, sizeof(main_fn)); }
+    { void *noll = dlsym(handle, "main"); memcpy(&main_fn, &noll, sizeof(main_fn)); }
     assert(main_fn != NULL);
     assert(main_fn() == 720.0);
     dlclose(handle);
     pipeline_free(&pipeline);
     pipeline = run_pipeline("{ pow(2, 10) }");
-    snprintf(obj_path, sizeof(obj_path), "%.400s/sym_elf_pow_link.o", dir);
+    snprintf(obj_path, sizeof(obj_path), "%.400s/noll_elf_pow_link.o", dir);
     assert(write_file(obj_path, pipeline.elf, pipeline.elf_size));
     snprintf(cmd, sizeof(cmd), "cc -shared %s %s -lm -o %s", obj_path, rt_lib, lib_path);
     assert(system(cmd) == 0);
     handle = dlopen(lib_path, RTLD_NOW);
     assert(handle != NULL);
     main_fn = NULL;
-    { void *sym = dlsym(handle, "main"); memcpy(&main_fn, &sym, sizeof(main_fn)); }
+    { void *noll = dlsym(handle, "main"); memcpy(&main_fn, &noll, sizeof(main_fn)); }
     assert(main_fn != NULL);
     assert(main_fn() == 1024.0);
     dlclose(handle);

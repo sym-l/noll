@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "mir_rewrite.h"
 #include "mir_liveness.h"
 #include "mir_validate.h"
@@ -887,32 +888,81 @@ MirRewriteStatus mir_promote_locals(MirModule *module){
     }
     return MIR_REWRITE_OK;
 }
+static double mir_profile_now_rw(void){
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+static int mir_profile_enabled_rw(void){
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("NOLL_PROFILE") != NULL;
+    return enabled;
+}
 MirRewriteStatus mir_rewrite_allocate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, MirAllocatedModule **out_module){
     if (out_module)
         *out_module = NULL;
     if (!module || !out_module)
         return MIR_REWRITE_INVALID_MODULE;
-    MirAllocStatus validated = mir_allocation_validate(module, pool, allocation);
-    if (validated == MIR_ALLOC_OUT_OF_MEMORY)
-        return MIR_REWRITE_OUT_OF_MEMORY;
-    if (validated == MIR_ALLOC_INVALID_POOL)
-        return MIR_REWRITE_INVALID_POOL;
-    if (validated == MIR_ALLOC_INVALID_MODULE)
-        return MIR_REWRITE_INVALID_MODULE;
-    if (validated == MIR_ALLOC_INVALID_ALLOCATION)
-        return MIR_REWRITE_INVALID_ALLOCATION;
-    if (validated != MIR_ALLOC_OK)
-        return MIR_REWRITE_INVALID_MIR;
+    double profile_rw_t0 = mir_profile_now_rw();
     MirLiveness *live = NULL;
     MirLivenessStatus live_status = mir_liveness_analyze(module, &live);
     if (live_status == MIR_LIVENESS_OUT_OF_MEMORY)
         return MIR_REWRITE_OUT_OF_MEMORY;
+    if (live_status == MIR_LIVENESS_INVALID_MODULE){
+        mir_liveness_free(live);
+        return MIR_REWRITE_INVALID_MODULE;
+    }
     if (live_status != MIR_LIVENESS_OK){
+        mir_liveness_free(live);
+        return MIR_REWRITE_INVALID_MIR;
+    }
+    if (mir_profile_enabled_rw()) fprintf(stderr, "mir_rewrite liveness ms=%.3f\n", (mir_profile_now_rw() - profile_rw_t0) * 1e3);
+    double profile_rw_tgraph = mir_profile_now_rw();
+    MirInterference *graph = NULL;
+    MirInterferenceStatus graph_status = mir_interference_build_with_live(module, live, &graph);
+    if (graph_status == MIR_INTERFERE_OUT_OF_MEMORY){
+        mir_interference_free(graph);
+        mir_liveness_free(live);
+        return MIR_REWRITE_OUT_OF_MEMORY;
+    }
+    if (graph_status != MIR_INTERFERE_OK){
+        mir_liveness_free(live);
+        return MIR_REWRITE_INVALID_MIR;
+    }
+    if (mir_profile_enabled_rw()) fprintf(stderr, "mir_rewrite interference ms=%.3f\n", (mir_profile_now_rw() - profile_rw_tgraph) * 1e3);
+    MirAllocStatus validated = mir_allocation_validate_precomputed(module, pool, allocation, live, graph);
+    if (mir_profile_enabled_rw()) fprintf(stderr, "mir_rewrite analyses_validate ms=%.3f\n", (mir_profile_now_rw() - profile_rw_t0) * 1e3);
+    double profile_rw_t1 = mir_profile_now_rw();
+    if (validated == MIR_ALLOC_OUT_OF_MEMORY){
+        mir_interference_free(graph);
+        mir_interference_free(graph);
+        mir_liveness_free(live);
+        return MIR_REWRITE_OUT_OF_MEMORY;
+    }
+    if (validated == MIR_ALLOC_INVALID_POOL){
+        mir_interference_free(graph);
+        mir_liveness_free(live);
+        return MIR_REWRITE_INVALID_POOL;
+    }
+    if (validated == MIR_ALLOC_INVALID_MODULE){
+        mir_interference_free(graph);
+        mir_liveness_free(live);
+        return MIR_REWRITE_INVALID_MODULE;
+    }
+    if (validated == MIR_ALLOC_INVALID_ALLOCATION){
+        mir_interference_free(graph);
+        mir_liveness_free(live);
+        return MIR_REWRITE_INVALID_ALLOCATION;
+    }
+    if (validated != MIR_ALLOC_OK){
+        mir_interference_free(graph);
         mir_liveness_free(live);
         return MIR_REWRITE_INVALID_MIR;
     }
     MirAllocatedModule *result = calloc(1, sizeof(*result));
     if (!result){
+        mir_interference_free(graph);
         mir_liveness_free(live);
         return MIR_REWRITE_OUT_OF_MEMORY;
     }
@@ -920,6 +970,7 @@ MirRewriteStatus mir_rewrite_allocate(const MirModule *module, const MirRegister
         result->functions = calloc(module->function_count, sizeof(*result->functions));
         if (!result->functions){
             free(result);
+            mir_interference_free(graph);
             mir_liveness_free(live);
             return MIR_REWRITE_OUT_OF_MEMORY;
         }
@@ -935,6 +986,7 @@ MirRewriteStatus mir_rewrite_allocate(const MirModule *module, const MirRegister
             result->string_lengths = NULL;
             result->string_count = 0;
             mir_allocated_free(result);
+            mir_interference_free(graph);
             mir_liveness_free(live);
             return MIR_REWRITE_OUT_OF_MEMORY;
         }
@@ -954,11 +1006,14 @@ MirRewriteStatus mir_rewrite_allocate(const MirModule *module, const MirRegister
         MirRewriteStatus status = rewrite_function(&module->functions[i], &live->functions[i], &allocation->functions[i], pool, result->functions + i);
         if (status != MIR_REWRITE_OK){
             mir_allocated_free(result);
+            mir_interference_free(graph);
             mir_liveness_free(live);
             return status;
         }
     }
+    mir_interference_free(graph);
     mir_liveness_free(live);
+    if (mir_profile_enabled_rw()) fprintf(stderr, "mir_rewrite rewrite_loop ms=%.3f\n", (mir_profile_now_rw() - profile_rw_t1) * 1e3);
     *out_module = result;
     return MIR_REWRITE_OK;
 }

@@ -638,7 +638,7 @@ static X86EmitStatus encode_instruction(EmitCtx *ctx, const X86MachineFunction *
             status = emit_bytes(ctx, opcode, sizeof(opcode));
         }
         if (status == X86_EMIT_OK && op1->kind == X86_OPERAND_MEMORY && op1->symbol){
-            if (strcmp(op1->symbol, "__sym_sign_mask") != 0)
+            if (strcmp(op1->symbol, "__noll_sign_mask") != 0)
                 return X86_EMIT_INVALID_OPERAND;
             int pool_index = pool_index_for_bits(ctx, 0x8000000000000000ULL);
             if (pool_index < 0)
@@ -901,7 +901,7 @@ X86EmitStatus x86_emit_module(const X86MachineModule *module, X86EmittedModule *
                             uint64_t bits;
                             memcpy(&bits, &operand->float_value, sizeof(bits));
                             status = pool_add(&ctx, bits);
-                        } else if (operand->kind == X86_OPERAND_MEMORY && operand->symbol && strcmp(operand->symbol, "__sym_sign_mask") == 0){
+                        } else if (operand->kind == X86_OPERAND_MEMORY && operand->symbol && strcmp(operand->symbol, "__noll_sign_mask") == 0){
                             status = pool_add(&ctx, 0x8000000000000000ULL);
                         }
                         if (status != X86_EMIT_OK)

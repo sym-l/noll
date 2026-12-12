@@ -1,7 +1,7 @@
 // std.memory arena + std.string helpers through imports.
 
-import "../std/memory.sym";
-import "../std/string.sym";
+import "../std/memory.noll";
+import "../std/string.noll";
 
 fn main() -> i32 {
     let a: Arena = arena_new(64);

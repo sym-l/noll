@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "parser.h"
-#include "sym_types.h"
+#include "noll_types.h"
 
 static void advance(Parser *parser){
     parser->current = lexer_next_token(parser->lexer);
@@ -27,7 +27,7 @@ static int match(Parser *parser, TokenKind kind){
 }
 
 void parser_init(Parser *parser, Lexer *lexer){
-    sym_types_reset();
+    noll_types_reset();
     parser->lexer = lexer;
     parser->error_line = 0;
     parser->error_column = 0;
@@ -186,7 +186,7 @@ static Stmt *located_stmt(Stmt *stmt, Token token){
 }
 
 static Expr *parse_primary(Parser *parser);
-static int parse_type_ref(Parser *parser, SymTypeRef *out);
+static int parse_type_ref(Parser *parser, NollTypeRef *out);
 static Stmt *parse_block(Parser *parser);
 static Expr *parse_power(Parser *parser);
 static Expr *parse_unary(Parser *parser);
@@ -343,7 +343,7 @@ static Expr *parse_match_expr(Parser *parser, Token token){
                 set_error_expected(parser, "'.' and variant name");
                 goto fail;
             }
-            arm.nominal_id = sym_types_find_or_create(enum_token.start, enum_token.length);
+            arm.nominal_id = noll_types_find_or_create(enum_token.start, enum_token.length);
             if (arm.nominal_id < 0)
                 goto fail;
             Token variant_token = parser->current;
@@ -485,7 +485,7 @@ static Expr *parse_primary(Parser *parser){
                 mode = 2;
             if (mode >= 0 && check(parser, TOKEN_LPAREN)){
                 advance(parser);
-                SymTypeRef query_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+                NollTypeRef query_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
                 if (!parse_type_ref(parser, &query_type))
                     return NULL;
                 Token field_token;
@@ -513,8 +513,8 @@ static Expr *parse_primary(Parser *parser){
         /* Struct/union initialization: Name { f: e, ... } when Name
          * is a declared aggregate type. */
         {
-            int nominal_id = sym_types_find(token.start, token.length);
-            const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
+            int nominal_id = noll_types_find(token.start, token.length);
+            const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
             if (entry && entry->defined && !entry->is_enum && check(parser, TOKEN_LBRACE)){
                 advance(parser);
                 char **field_names = NULL;
@@ -642,8 +642,8 @@ static Expr *parse_postfix(Parser *parser){
             Token field_token = parser->current;
             advance(parser);
             if (check(parser, TOKEN_LPAREN) && base->kind == EXPR_SYMBOL && base->as.symbol.name){
-                int ctor_nominal = sym_types_find(base->as.symbol.name, strlen(base->as.symbol.name));
-                const SymNominal *ctor_entry = ctor_nominal >= 0 ? sym_types_nominal(ctor_nominal) : NULL;
+                int ctor_nominal = noll_types_find(base->as.symbol.name, strlen(base->as.symbol.name));
+                const NollNominal *ctor_entry = ctor_nominal >= 0 ? noll_types_nominal(ctor_nominal) : NULL;
                 if (ctor_entry && ctor_entry->is_enum){
                     advance(parser);
                     Expr **arguments = NULL;
@@ -905,14 +905,14 @@ static void free_parameters(char **parameters, size_t count){
     free(parameters);
 }
 
-static int parse_scalar_type_name(Parser *parser, SymType *out){
+static int parse_scalar_type_name(Parser *parser, NollType *out){
     if (!check(parser, TOKEN_IDENT)){
         set_error_expected(parser, "type name");
         return 0;
     }
     Token token = parser->current;
-    SymType type = sym_type_from_name(token.start, token.length);
-    if (type == SYM_TYPE_INVALID){
+    NollType type = noll_type_from_name(token.start, token.length);
+    if (type == NOLL_TYPE_INVALID){
         set_error_expected(parser, "built-in type name");
         return 0;
     }
@@ -920,20 +920,20 @@ static int parse_scalar_type_name(Parser *parser, SymType *out){
     advance(parser);
     return 1;
 }
-static int parse_func_type(Parser *parser, int is_extern, SymTypeRef *out){
+static int parse_func_type(Parser *parser, int is_extern, NollTypeRef *out){
     /* `fn` already consumed; parse `(T, ...) -> T`. */
     if (!match(parser, TOKEN_LPAREN)){
         set_error_expected(parser, "'(' in function type");
         return 0;
     }
-    SymTypeRef *parameters = NULL;
+    NollTypeRef *parameters = NULL;
     size_t count = 0;
     if (!check(parser, TOKEN_RPAREN)){
         while (1){
-            SymTypeRef param = sym_type_ref_scalar(SYM_TYPE_INVALID);
+            NollTypeRef param = noll_type_ref_scalar(NOLL_TYPE_INVALID);
             if (!parse_type_ref(parser, &param))
                 goto fail;
-            SymTypeRef *items = realloc(parameters, (count + 1) * sizeof(*items));
+            NollTypeRef *items = realloc(parameters, (count + 1) * sizeof(*items));
             if (!items)
                 goto fail;
             parameters = items;
@@ -947,23 +947,23 @@ static int parse_func_type(Parser *parser, int is_extern, SymTypeRef *out){
         goto fail;
     }
     {
-        SymTypeRef return_type = sym_type_ref_scalar(SYM_TYPE_VOID);
+        NollTypeRef return_type = noll_type_ref_scalar(NOLL_TYPE_VOID);
         if (match(parser, TOKEN_ARROW) && !parse_type_ref(parser, &return_type))
             goto fail;
-        int signature_id = sym_types_func_register(parameters, count, return_type, is_extern);
+        int signature_id = noll_types_func_register(parameters, count, return_type, is_extern);
         free(parameters);
         if (signature_id < 0){
             set_error_expected(parser, "function signature");
             return 0;
         }
-        *out = sym_type_ref_func(signature_id);
+        *out = noll_type_ref_func(signature_id);
         return 1;
     }
 fail:
     free(parameters);
     return 0;
 }
-static int parse_type_ref(Parser *parser, SymTypeRef *out){
+static int parse_type_ref(Parser *parser, NollTypeRef *out){
     if (check(parser, TOKEN_EXTERN)){
         advance(parser);
         if (!check(parser, TOKEN_STRING)){
@@ -991,37 +991,37 @@ static int parse_type_ref(Parser *parser, SymTypeRef *out){
             pointee_const = 1;
             advance(parser);
         }
-        SymType pointee = SYM_TYPE_INVALID;
+        NollType pointee = NOLL_TYPE_INVALID;
         if (check(parser, TOKEN_IDENT)){
-            SymType maybe = sym_type_from_name(parser->current.start, parser->current.length);
-            if (maybe != SYM_TYPE_INVALID){
+            NollType maybe = noll_type_from_name(parser->current.start, parser->current.length);
+            if (maybe != NOLL_TYPE_INVALID){
                 pointee = maybe;
                 advance(parser);
-                *out = sym_type_ref_pointer(pointee, pointee_const);
+                *out = noll_type_ref_pointer(pointee, pointee_const);
                 return 1;
             }
             Token name_token = parser->current;
-            int nominal_id = sym_types_find_or_create(name_token.start, name_token.length);
+            int nominal_id = noll_types_find_or_create(name_token.start, name_token.length);
             if (nominal_id < 0)
                 return 0;
             advance(parser);
-            *out = sym_type_ref_pointer_nominal(nominal_id, pointee_const);
+            *out = noll_type_ref_pointer_nominal(nominal_id, pointee_const);
             return 1;
         }
         set_error_expected(parser, "type name");
         return 0;
     }
     if (match(parser, TOKEN_LBRACKET)){
-        SymType element = SYM_TYPE_INVALID;
+        NollType element = NOLL_TYPE_INVALID;
         int elem_nominal = -1;
         if (check(parser, TOKEN_IDENT)){
-            SymType maybe = sym_type_from_name(parser->current.start, parser->current.length);
-            if (maybe != SYM_TYPE_INVALID){
+            NollType maybe = noll_type_from_name(parser->current.start, parser->current.length);
+            if (maybe != NOLL_TYPE_INVALID){
                 element = maybe;
                 advance(parser);
             } else {
                 Token name_token = parser->current;
-                elem_nominal = sym_types_find_or_create(name_token.start, name_token.length);
+                elem_nominal = noll_types_find_or_create(name_token.start, name_token.length);
                 if (elem_nominal < 0)
                     return 0;
                 advance(parser);
@@ -1059,14 +1059,14 @@ static int parse_type_ref(Parser *parser, SymTypeRef *out){
             set_error_expected(parser, "']' in array type");
             return 0;
         }
-        *out = elem_nominal >= 0 ? sym_type_ref_array_nominal(elem_nominal, length) : sym_type_ref_array(element, length);
+        *out = elem_nominal >= 0 ? noll_type_ref_array_nominal(elem_nominal, length) : noll_type_ref_array(element, length);
         return 1;
     }
     {
-        SymType scalar = sym_type_from_name(parser->current.start, parser->current.length);
-        if (scalar != SYM_TYPE_INVALID){
+        NollType scalar = noll_type_from_name(parser->current.start, parser->current.length);
+        if (scalar != NOLL_TYPE_INVALID){
             advance(parser);
-            *out = sym_type_ref_scalar(scalar);
+            *out = noll_type_ref_scalar(scalar);
             return 1;
         }
         if (!check(parser, TOKEN_IDENT)){
@@ -1075,11 +1075,11 @@ static int parse_type_ref(Parser *parser, SymTypeRef *out){
         }
         {
             Token name_token = parser->current;
-            int nominal_id = sym_types_find_or_create(name_token.start, name_token.length);
+            int nominal_id = noll_types_find_or_create(name_token.start, name_token.length);
             if (nominal_id < 0)
                 return 0;
             advance(parser);
-            *out = sym_type_ref_nominal(nominal_id);
+            *out = noll_type_ref_nominal(nominal_id);
             return 1;
         }
     }
@@ -1089,7 +1089,7 @@ static Stmt *parse_function(Parser *parser){
     if (!match(parser, TOKEN_IDENT) || !match(parser, TOKEN_LPAREN))
         return NULL;
     char **parameters = NULL;
-    SymTypeRef *parameter_types = NULL;
+    NollTypeRef *parameter_types = NULL;
     size_t count = 0;
     if (!check(parser, TOKEN_RPAREN)){
         while (1){
@@ -1120,12 +1120,12 @@ static Stmt *parse_function(Parser *parser){
             parameters[count] = parameter;
             count++;
             advance(parser);
-            SymTypeRef parameter_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+            NollTypeRef parameter_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
             if (match(parser, TOKEN_COLON)){
                 if (!parse_type_ref(parser, &parameter_type))
                     goto fail;
             }
-            SymTypeRef *type_items = realloc(parameter_types, count * sizeof(*parameter_types));
+            NollTypeRef *type_items = realloc(parameter_types, count * sizeof(*parameter_types));
             if (!type_items)
                 goto fail;
             parameter_types = type_items;
@@ -1136,7 +1136,7 @@ static Stmt *parse_function(Parser *parser){
     }
     if (!match(parser, TOKEN_RPAREN))
         goto fail;
-    SymTypeRef return_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+    NollTypeRef return_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
     if (match(parser, TOKEN_ARROW)){
         if (!parse_type_ref(parser, &return_type))
             goto fail;
@@ -1198,7 +1198,7 @@ static Stmt *parse_extern(Parser *parser){
         return NULL;
     }
     char **parameters = NULL;
-    SymTypeRef *parameter_types = NULL;
+    NollTypeRef *parameter_types = NULL;
     size_t count = 0;
     if (!check(parser, TOKEN_RPAREN)){
         while (1){
@@ -1229,12 +1229,12 @@ static Stmt *parse_extern(Parser *parser){
             parameters[count] = parameter;
             count++;
             advance(parser);
-            SymTypeRef parameter_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+            NollTypeRef parameter_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
             if (match(parser, TOKEN_COLON)){
                 if (!parse_type_ref(parser, &parameter_type))
                     goto fail;
             }
-            SymTypeRef *type_items = realloc(parameter_types, count * sizeof(*parameter_types));
+            NollTypeRef *type_items = realloc(parameter_types, count * sizeof(*parameter_types));
             if (!type_items)
                 goto fail;
             parameter_types = type_items;
@@ -1245,7 +1245,7 @@ static Stmt *parse_extern(Parser *parser){
     }
     if (!match(parser, TOKEN_RPAREN))
         goto fail;
-    SymTypeRef return_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+    NollTypeRef return_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
     if (match(parser, TOKEN_ARROW)){
         if (!parse_type_ref(parser, &return_type))
             goto fail;
@@ -1269,18 +1269,18 @@ static Stmt *parse_aggregate_decl(Parser *parser, int is_union, int is_enum){
         set_error_expected(parser, "identifier");
         return NULL;
     }
-    SymType underlying = SYM_TYPE_INVALID;
+    NollType underlying = NOLL_TYPE_INVALID;
     if (is_enum && match(parser, TOKEN_COLON)){
         if (!parse_scalar_type_name(parser, &underlying))
             return NULL;
     }
-    if (is_enum && underlying == SYM_TYPE_INVALID)
-        underlying = SYM_TYPE_I32;
+    if (is_enum && underlying == NOLL_TYPE_INVALID)
+        underlying = NOLL_TYPE_I32;
     if (!match(parser, TOKEN_LBRACE)){
         set_error_expected(parser, "'{'");
         return NULL;
     }
-    SymField *fields = NULL;
+    NollField *fields = NULL;
     size_t count = 0;
     int64_t next_discriminant = 0;
     while (!check(parser, TOKEN_RBRACE) && !check(parser, TOKEN_EOF)){
@@ -1290,25 +1290,25 @@ static Stmt *parse_aggregate_decl(Parser *parser, int is_union, int is_enum){
         }
         Token field_token = parser->current;
         advance(parser);
-        SymField field;
+        NollField field;
         memset(&field, 0, sizeof(field));
         field.name = malloc(field_token.length + 1);
         if (!field.name)
             goto agg_fail;
         memcpy(field.name, field_token.start, field_token.length);
         field.name[field_token.length] = '\0';
-        field.type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+        field.type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
         field.discriminant = next_discriminant;
         if (is_enum && check(parser, TOKEN_LPAREN)){
             advance(parser);
             if (!check(parser, TOKEN_RPAREN)){
                 while (1){
-                    SymTypeRef payload = sym_type_ref_scalar(SYM_TYPE_INVALID);
+                    NollTypeRef payload = noll_type_ref_scalar(NOLL_TYPE_INVALID);
                     if (!parse_type_ref(parser, &payload)){
                         free(field.name);
                         goto agg_fail;
                     }
-                    SymTypeRef *items = realloc(field.payload_types, (field.payload_count + 1) * sizeof(*items));
+                    NollTypeRef *items = realloc(field.payload_types, (field.payload_count + 1) * sizeof(*items));
                     if (!items){
                         free(field.name);
                         goto agg_fail;
@@ -1368,7 +1368,7 @@ static Stmt *parse_aggregate_decl(Parser *parser, int is_union, int is_enum){
             free(field.name);
             goto agg_fail;
         }
-        SymField *items = realloc(fields, (count + 1) * sizeof(*fields));
+        NollField *items = realloc(fields, (count + 1) * sizeof(*fields));
         if (!items){
             free(field.name);
             goto agg_fail;
@@ -1385,10 +1385,10 @@ static Stmt *parse_aggregate_decl(Parser *parser, int is_union, int is_enum){
         goto agg_fail;
     }
     {
-        int nominal_id = sym_types_find_or_create(name.start, name.length);
+        int nominal_id = noll_types_find_or_create(name.start, name.length);
         if (nominal_id < 0)
             goto agg_fail;
-        if (!sym_types_define(nominal_id, is_union, is_enum, underlying, fields, count))
+        if (!noll_types_define(nominal_id, is_union, is_enum, underlying, fields, count))
             goto agg_fail;
         fields = NULL;
         Stmt *stmt = located_stmt(stmt_aggregate_decl(name.start, name.length, nominal_id, is_union, is_enum, underlying), name);
@@ -1863,7 +1863,7 @@ Stmt *parser_parse_statement(Parser *parser){
             set_error_expected(parser, "identifier");
             return NULL;
         }
-        SymTypeRef let_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+        NollTypeRef let_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
         if (match(parser, TOKEN_COLON)){
             if (!parse_type_ref(parser, &let_type))
                 return NULL;

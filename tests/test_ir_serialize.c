@@ -162,7 +162,7 @@ static void test_bad_magic_version_and_trailing(void){
     data[0] = 'X';
     assert(ir_deserialize(data, size, &copy) == IR_SER_INVALID_DATA);
     assert(copy == NULL);
-    data[0] = 'S';
+    data[0] = 'N';
     data[4] = 99;
     copy = (IrModule *)1;
     assert(ir_deserialize(data, size, &copy) == IR_SER_UNSUPPORTED_VERSION);

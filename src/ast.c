@@ -150,7 +150,7 @@ Expr *expr_struct_init(int nominal_id, char **field_names, Expr **values, size_t
     expr->as.struct_init.field_count = field_count;
     return expr;
 }
-Expr *expr_type_size(SymTypeRef type, int mode, const char *field_name, size_t field_length){
+Expr *expr_type_size(NollTypeRef type, int mode, const char *field_name, size_t field_length){
     Expr *expr = calloc(1, sizeof(*expr));
     if (!expr)
         return NULL;
@@ -295,7 +295,7 @@ Stmt *stmt_let(const char *name, size_t length, Expr *initializer){
     }
     stmt->kind = STMT_LET;
     stmt->as.let.initializer = initializer;
-    stmt->as.let.type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+    stmt->as.let.type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
     return stmt;
 }
 Stmt *stmt_function(const char *name, size_t length, char **parameters, size_t parameter_count, Stmt *body){
@@ -311,11 +311,11 @@ Stmt *stmt_function(const char *name, size_t length, char **parameters, size_t p
     stmt->as.function.parameters = parameters;
     stmt->as.function.parameter_count = parameter_count;
     stmt->as.function.parameter_types = NULL;
-    stmt->as.function.return_type = sym_type_ref_scalar(SYM_TYPE_INVALID);
+    stmt->as.function.return_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
     stmt->as.function.body = body;
     return stmt;
 }
-Stmt *stmt_extern_decl(const char *name, size_t length, char **parameters, size_t parameter_count, SymTypeRef *parameter_types, SymTypeRef return_type){
+Stmt *stmt_extern_decl(const char *name, size_t length, char **parameters, size_t parameter_count, NollTypeRef *parameter_types, NollTypeRef return_type){
     Stmt *stmt = calloc(1, sizeof(*stmt));
     if (!stmt)
         return NULL;
@@ -397,7 +397,7 @@ Stmt *stmt_assign_field(Expr *base, const char *field, size_t field_length, Expr
     stmt->as.assign_field.value = value;
     return stmt;
 }
-Stmt *stmt_aggregate_decl(const char *name, size_t length, int nominal_id, int is_union, int is_enum, SymType underlying){
+Stmt *stmt_aggregate_decl(const char *name, size_t length, int nominal_id, int is_union, int is_enum, NollType underlying){
     Stmt *stmt = calloc(1, sizeof(*stmt));
     if (!stmt)
         return NULL;

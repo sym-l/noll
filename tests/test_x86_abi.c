@@ -354,9 +354,9 @@ static void test_helper_calls_and_preservation(void){
     for (size_t b = 0; b < machine->functions[0].block_count; b++){
         for (size_t i = 0; i < machine->functions[0].blocks[b].instruction_count; i++){
             const X86Instruction *instruction = &machine->functions[0].blocks[b].instructions[i];
-            if (instruction->op == X86_CALL && instruction->symbol && strcmp(instruction->symbol, "sym_pow") == 0)
+            if (instruction->op == X86_CALL && instruction->symbol && strcmp(instruction->symbol, "noll_pow") == 0)
                 saw_pow = 1;
-            if (instruction->op == X86_CALL && instruction->symbol && strcmp(instruction->symbol, "sym_sqrt") == 0)
+            if (instruction->op == X86_CALL && instruction->symbol && strcmp(instruction->symbol, "noll_sqrt") == 0)
                 saw_sqrt = 1;
         }
     }

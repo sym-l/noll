@@ -15,7 +15,7 @@
  * at [rsp], [rsp+8], ... in the caller). Calls are lowered to
  * explicit argument moves, caller-saved preservation, stack argument
  * placement owned by the caller, and a return-value move through RAX
- * or XMM0. Variadic sym functions do not exist, and calls to unknown
+ * or XMM0. Variadic noll functions do not exist, and calls to unknown
  * or variadic symbols are rejected rather than approximated.
  */
 typedef enum {

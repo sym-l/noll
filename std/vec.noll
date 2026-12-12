@@ -1,5 +1,5 @@
 // std.vec: growable arrays over alloc/free.
-// Import with: import "std/vec.sym";
+// Import with: import "std/vec.noll";
 // IntVec stores i64 elements. StrBuf builds NUL-terminated
 // byte strings; str() hands out the buffer as *const char and
 // the buffer stays owned by the StrBuf until strbuf_free.

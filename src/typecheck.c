@@ -8,7 +8,7 @@
 #include "eval.h"
 typedef struct {
     char *name;
-    SymTypeRef type;
+    NollTypeRef type;
     int depth;
 } VarBinding;
 typedef struct VarScope {
@@ -19,9 +19,9 @@ typedef struct VarScope {
 } VarScope;
 typedef struct {
     char *name;
-    SymTypeRef *parameter_types;
+    NollTypeRef *parameter_types;
     size_t parameter_count;
-    SymTypeRef return_type;
+    NollTypeRef return_type;
     int is_extern;
     int is_top_level;
 } FuncBinding;
@@ -34,7 +34,7 @@ typedef struct FuncScope {
 typedef struct {
     VarScope *vars;
     FuncScope *funcs;
-    SymTypeRef current_return;
+    NollTypeRef current_return;
     const char *current_function;
     int in_function;
     int typed;
@@ -42,7 +42,7 @@ typedef struct {
     int loop_depth;
     TypeDiagnostic *diag;
 } Checker;
-static void diag_expr(Checker *checker, TypecheckStatus status, const Expr *expr, SymTypeRef expected, SymTypeRef actual){
+static void diag_expr(Checker *checker, TypecheckStatus status, const Expr *expr, NollTypeRef expected, NollTypeRef actual){
     if (!checker->diag || checker->diag->status != TYPECHECK_OK)
         return;
     checker->diag->status = status;
@@ -54,7 +54,7 @@ static void diag_expr(Checker *checker, TypecheckStatus status, const Expr *expr
     checker->diag->line = expr ? expr->line : 0;
     checker->diag->column = expr ? expr->column : 0;
 }
-static void diag_stmt(Checker *checker, TypecheckStatus status, const Stmt *stmt, SymTypeRef expected, SymTypeRef actual){
+static void diag_stmt(Checker *checker, TypecheckStatus status, const Stmt *stmt, NollTypeRef expected, NollTypeRef actual){
     if (!checker->diag || checker->diag->status != TYPECHECK_OK)
         return;
     checker->diag->status = status;
@@ -66,14 +66,14 @@ static void diag_stmt(Checker *checker, TypecheckStatus status, const Stmt *stmt
     checker->diag->line = stmt ? stmt->line : 0;
     checker->diag->column = stmt ? stmt->column : 0;
 }
-static SymTypeRef scalar_ref(SymType type){
-    return sym_type_ref_scalar(type);
+static NollTypeRef scalar_ref(NollType type){
+    return noll_type_ref_scalar(type);
 }
-static SymTypeRef invalid_ref(void){
-    return sym_type_ref_scalar(SYM_TYPE_INVALID);
+static NollTypeRef invalid_ref(void){
+    return noll_type_ref_scalar(NOLL_TYPE_INVALID);
 }
-static int ref_is(SymTypeRef ref, SymType type){
-    return ref.kind == SYM_TYPE_REF_SCALAR && ref.scalar == type;
+static int ref_is(NollTypeRef ref, NollType type){
+    return ref.kind == NOLL_TYPE_REF_SCALAR && ref.scalar == type;
 }
 static char *copy_string(const char *text){
     size_t length = strlen(text);
@@ -137,7 +137,7 @@ static void func_scope_exit(Checker *checker){
     scope->parent = NULL;
     func_scope_free_chain(scope);
 }
-static int var_declare(Checker *checker, const char *name, SymTypeRef type){
+static int var_declare(Checker *checker, const char *name, NollTypeRef type){
     VarScope *scope = checker->vars;
     if (!scope)
         return 0;
@@ -174,7 +174,7 @@ static const VarBinding *var_lookup_binding(const Checker *checker, const char *
     }
     return NULL;
 }
-static int var_lookup(const Checker *checker, const char *name, SymTypeRef *out){
+static int var_lookup(const Checker *checker, const char *name, NollTypeRef *out){
     const VarBinding *binding = var_lookup_binding(checker, name);
     if (!binding)
         return 0;
@@ -190,11 +190,11 @@ static const FuncBinding *func_lookup(const Checker *checker, const char *name){
     }
     return NULL;
 }
-static SymTypeRef parameter_type_of(const Stmt *function_stmt, size_t index){
+static NollTypeRef parameter_type_of(const Stmt *function_stmt, size_t index){
     if (function_stmt->as.function.parameter_types &&
-        !sym_type_ref_is_invalid(function_stmt->as.function.parameter_types[index]))
+        !noll_type_ref_is_invalid(function_stmt->as.function.parameter_types[index]))
         return function_stmt->as.function.parameter_types[index];
-    return scalar_ref(SYM_TYPE_F64);
+    return scalar_ref(NOLL_TYPE_F64);
 }
 static int func_declare(Checker *checker, const Stmt *function_stmt){
     FuncScope *scope = checker->funcs;
@@ -236,7 +236,7 @@ static int func_declare(Checker *checker, const Stmt *function_stmt){
         scope->bindings[slot].is_extern = 0;
         scope->bindings[slot].is_top_level = 0;
     }
-    SymTypeRef *types = NULL;
+    NollTypeRef *types = NULL;
     if (count){
         types = malloc(count * sizeof(*types));
         if (!types)
@@ -247,34 +247,34 @@ static int func_declare(Checker *checker, const Stmt *function_stmt){
     free(scope->bindings[slot].parameter_types);
     scope->bindings[slot].parameter_types = types;
     scope->bindings[slot].parameter_count = count;
-    scope->bindings[slot].return_type = !sym_type_ref_is_invalid(function_stmt->as.function.return_type)
-        ? function_stmt->as.function.return_type : scalar_ref(SYM_TYPE_F64);
+    scope->bindings[slot].return_type = !noll_type_ref_is_invalid(function_stmt->as.function.return_type)
+        ? function_stmt->as.function.return_type : scalar_ref(NOLL_TYPE_F64);
     scope->bindings[slot].is_extern = function_stmt->kind == STMT_EXTERN;
     scope->bindings[slot].is_top_level = checker->function_depth == 0;
     return 1;
 }
-static int compatible(const Checker *checker, SymTypeRef expected, SymTypeRef actual, int actual_is_literal){
-    if (sym_type_ref_is_invalid(expected))
-        return actual.kind == SYM_TYPE_REF_SCALAR &&
-               (actual.scalar == SYM_TYPE_F64 || actual.scalar == SYM_TYPE_I64 || actual.scalar == SYM_TYPE_BOOL);
-    if (actual.kind == SYM_TYPE_REF_NULL)
-        return expected.kind == SYM_TYPE_REF_POINTER || expected.kind == SYM_TYPE_REF_FUNC;
-    if (expected.kind == SYM_TYPE_REF_NULL)
+static int compatible(const Checker *checker, NollTypeRef expected, NollTypeRef actual, int actual_is_literal){
+    if (noll_type_ref_is_invalid(expected))
+        return actual.kind == NOLL_TYPE_REF_SCALAR &&
+               (actual.scalar == NOLL_TYPE_F64 || actual.scalar == NOLL_TYPE_I64 || actual.scalar == NOLL_TYPE_BOOL);
+    if (actual.kind == NOLL_TYPE_REF_NULL)
+        return expected.kind == NOLL_TYPE_REF_POINTER || expected.kind == NOLL_TYPE_REF_FUNC;
+    if (expected.kind == NOLL_TYPE_REF_NULL)
         return 0;
-    if (expected.kind == SYM_TYPE_REF_NOMINAL){
-        return actual.kind == SYM_TYPE_REF_NOMINAL && actual.nominal_id == expected.nominal_id;
+    if (expected.kind == NOLL_TYPE_REF_NOMINAL){
+        return actual.kind == NOLL_TYPE_REF_NOMINAL && actual.nominal_id == expected.nominal_id;
     }
-    if (expected.kind == SYM_TYPE_REF_POINTER){
-        if (actual.kind == SYM_TYPE_REF_NULL)
+    if (expected.kind == NOLL_TYPE_REF_POINTER){
+        if (actual.kind == NOLL_TYPE_REF_NULL)
             return 1;
         /* *u8 is the raw-memory pointer type: freely convertible
-         * with every other pointer type (the sym spelling of a
+         * with every other pointer type (the noll spelling of a
          * C void* round-trip). */
-        if (actual.kind == SYM_TYPE_REF_POINTER &&
-            ((expected.pointee_nominal < 0 && expected.scalar == SYM_TYPE_U8) ||
-             (actual.pointee_nominal < 0 && actual.scalar == SYM_TYPE_U8)))
+        if (actual.kind == NOLL_TYPE_REF_POINTER &&
+            ((expected.pointee_nominal < 0 && expected.scalar == NOLL_TYPE_U8) ||
+             (actual.pointee_nominal < 0 && actual.scalar == NOLL_TYPE_U8)))
             return 1;
-        if (actual.kind != SYM_TYPE_REF_POINTER)
+        if (actual.kind != NOLL_TYPE_REF_POINTER)
             return 0;
         if (expected.pointee_nominal >= 0 || actual.pointee_nominal >= 0){
             if (expected.pointee_nominal != actual.pointee_nominal)
@@ -284,80 +284,80 @@ static int compatible(const Checker *checker, SymTypeRef expected, SymTypeRef ac
         /* Mutable may flow into const, never the reverse. */
         return expected.pointee_const || !actual.pointee_const;
     }
-    if (expected.kind == SYM_TYPE_REF_ARRAY)
-        return sym_type_ref_equal(expected, actual);
-    if (expected.kind == SYM_TYPE_REF_FUNC || actual.kind == SYM_TYPE_REF_FUNC){
-        if (expected.kind != SYM_TYPE_REF_FUNC || actual.kind != SYM_TYPE_REF_FUNC)
+    if (expected.kind == NOLL_TYPE_REF_ARRAY)
+        return noll_type_ref_equal(expected, actual);
+    if (expected.kind == NOLL_TYPE_REF_FUNC || actual.kind == NOLL_TYPE_REF_FUNC){
+        if (expected.kind != NOLL_TYPE_REF_FUNC || actual.kind != NOLL_TYPE_REF_FUNC)
             return 0;
-        if (sym_type_ref_equal(expected, actual))
+        if (noll_type_ref_equal(expected, actual))
             return 1;
         /* A convention mismatch is allowed only when the scalar
          * conventions coincide: no aggregate parameters or return
          * (those are passed differently internal vs extern). */
-        const SymFuncSig *esig = sym_types_func_signature(expected.nominal_id);
-        const SymFuncSig *asig = sym_types_func_signature(actual.nominal_id);
+        const NollFuncSig *esig = noll_types_func_signature(expected.nominal_id);
+        const NollFuncSig *asig = noll_types_func_signature(actual.nominal_id);
         if (!esig || !asig || esig->parameter_count != asig->parameter_count)
             return 0;
-        if (!sym_type_ref_equal(esig->return_type, asig->return_type))
+        if (!noll_type_ref_equal(esig->return_type, asig->return_type))
             return 0;
         for (size_t i = 0; i < esig->parameter_count; i++){
-            if (!sym_type_ref_equal(esig->parameters[i], asig->parameters[i]))
+            if (!noll_type_ref_equal(esig->parameters[i], asig->parameters[i]))
                 return 0;
         }
-        SymTypeRef all[2];
+        NollTypeRef all[2];
         all[0] = esig->return_type;
         (void)all;
-        SymTypeRef agg_check[65];
+        NollTypeRef agg_check[65];
         size_t n = 0;
         agg_check[n++] = esig->return_type;
         for (size_t i = 0; i < esig->parameter_count && n < 65; i++)
             agg_check[n++] = esig->parameters[i];
         for (size_t i = 0; i < n; i++){
-            SymTypeRef t = agg_check[i];
-            if (t.kind == SYM_TYPE_REF_ARRAY)
+            NollTypeRef t = agg_check[i];
+            if (t.kind == NOLL_TYPE_REF_ARRAY)
                 return 0;
-            if (t.kind == SYM_TYPE_REF_NOMINAL){
-                const SymNominal *entry = sym_types_nominal(t.nominal_id);
+            if (t.kind == NOLL_TYPE_REF_NOMINAL){
+                const NollNominal *entry = noll_types_nominal(t.nominal_id);
                 if (!entry || !entry->is_enum)
                     return 0;
             }
         }
         return 1;
     }
-    if (actual.kind != SYM_TYPE_REF_SCALAR)
+    if (actual.kind != NOLL_TYPE_REF_SCALAR)
         return 0;
     if (expected.scalar == actual.scalar)
         return 1;
-    if (sym_type_is_integer(expected.scalar) && actual.scalar == SYM_TYPE_I64 && actual_is_literal)
+    if (noll_type_is_integer(expected.scalar) && actual.scalar == NOLL_TYPE_I64 && actual_is_literal)
         return 1;
-    if (expected.scalar == SYM_TYPE_F64 && actual.scalar == SYM_TYPE_I64 && actual_is_literal)
+    if (expected.scalar == NOLL_TYPE_F64 && actual.scalar == NOLL_TYPE_I64 && actual_is_literal)
         return 1;
-    if (expected.scalar == SYM_TYPE_I32 && actual.scalar == SYM_TYPE_I64 && actual_is_literal)
+    if (expected.scalar == NOLL_TYPE_I32 && actual.scalar == NOLL_TYPE_I64 && actual_is_literal)
         return 1;
-    if (expected.scalar == SYM_TYPE_I64 && actual.scalar == SYM_TYPE_I32)
+    if (expected.scalar == NOLL_TYPE_I64 && actual.scalar == NOLL_TYPE_I32)
         return 1;
-    if (sym_type_is_integer(expected.scalar) && sym_type_is_integer(actual.scalar) &&
-        sym_type_is_signed(expected.scalar) == sym_type_is_signed(actual.scalar) &&
-        sym_type_size(expected.scalar) > sym_type_size(actual.scalar))
+    if (noll_type_is_integer(expected.scalar) && noll_type_is_integer(actual.scalar) &&
+        noll_type_is_signed(expected.scalar) == noll_type_is_signed(actual.scalar) &&
+        noll_type_size(expected.scalar) > noll_type_size(actual.scalar))
         return 1;
-    if (expected.scalar == SYM_TYPE_I64 && actual.scalar == SYM_TYPE_I64 && actual_is_literal)
+    if (expected.scalar == NOLL_TYPE_I64 && actual.scalar == NOLL_TYPE_I64 && actual_is_literal)
         return 1;
-    if (!checker->typed && expected.scalar == SYM_TYPE_F64 && actual.scalar == SYM_TYPE_BOOL)
+    if (!checker->typed && expected.scalar == NOLL_TYPE_F64 && actual.scalar == NOLL_TYPE_BOOL)
         return 1;
     return 0;
 }
-static int scalar_compatible(const Checker *checker, SymType expected, SymTypeRef actual, int actual_is_literal){
+static int scalar_compatible(const Checker *checker, NollType expected, NollTypeRef actual, int actual_is_literal){
     return compatible(checker, scalar_ref(expected), actual, actual_is_literal);
 }
-static int annotation_supported(SymTypeRef type, unsigned depth){
+static int annotation_supported(NollTypeRef type, unsigned depth){
     if (depth > 32)
         return 0;
-    if (sym_type_ref_is_invalid(type))
+    if (noll_type_ref_is_invalid(type))
         return 1;
-    if (type.kind == SYM_TYPE_REF_SCALAR)
-        return type.scalar == SYM_TYPE_VOID || sym_type_lowering_supported(type.scalar);
-    if (type.kind == SYM_TYPE_REF_FUNC){
-        const SymFuncSig *sig = sym_types_func_signature(type.nominal_id);
+    if (type.kind == NOLL_TYPE_REF_SCALAR)
+        return type.scalar == NOLL_TYPE_VOID || noll_type_lowering_supported(type.scalar);
+    if (type.kind == NOLL_TYPE_REF_FUNC){
+        const NollFuncSig *sig = noll_types_func_signature(type.nominal_id);
         if (!sig)
             return 0;
         for (size_t i = 0; i < sig->parameter_count; i++){
@@ -366,53 +366,53 @@ static int annotation_supported(SymTypeRef type, unsigned depth){
         }
         return annotation_supported(sig->return_type, depth + 1);
     }
-    if (type.kind == SYM_TYPE_REF_POINTER){
+    if (type.kind == NOLL_TYPE_REF_POINTER){
         if (type.pointee_nominal >= 0){
-            const SymNominal *entry = sym_types_nominal(type.pointee_nominal);
+            const NollNominal *entry = noll_types_nominal(type.pointee_nominal);
             return entry && entry->defined;
         }
-        return sym_type_lowering_supported(type.scalar);
+        return noll_type_lowering_supported(type.scalar);
     }
-    if (type.kind == SYM_TYPE_REF_ARRAY){
+    if (type.kind == NOLL_TYPE_REF_ARRAY){
         if (type.elem_nominal >= 0){
-            const SymNominal *entry = sym_types_nominal(type.elem_nominal);
-            return type.array_length > 0 && entry && entry->defined && sym_types_layout(type.elem_nominal);
+            const NollNominal *entry = noll_types_nominal(type.elem_nominal);
+            return type.array_length > 0 && entry && entry->defined && noll_types_layout(type.elem_nominal);
         }
-        return type.array_length > 0 && sym_type_lowering_supported(type.scalar);
+        return type.array_length > 0 && noll_type_lowering_supported(type.scalar);
     }
-    if (type.kind == SYM_TYPE_REF_NOMINAL){
-        const SymNominal *entry = sym_types_nominal(type.nominal_id);
-        return entry && entry->defined && sym_types_layout(type.nominal_id);
+    if (type.kind == NOLL_TYPE_REF_NOMINAL){
+        const NollNominal *entry = noll_types_nominal(type.nominal_id);
+        return entry && entry->defined && noll_types_layout(type.nominal_id);
     }
     return 0;
 }
-static TypecheckStatus check_annotation(Checker *checker, const Stmt *stmt, SymTypeRef type){
+static TypecheckStatus check_annotation(Checker *checker, const Stmt *stmt, NollTypeRef type){
     int supported = annotation_supported(type, 0);
     if (!supported){
-        diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), type.kind == SYM_TYPE_REF_SCALAR ? type : scalar_ref(type.scalar));
+        diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), type.kind == NOLL_TYPE_REF_SCALAR ? type : scalar_ref(type.scalar));
         return TYPECHECK_UNSUPPORTED_TYPE;
     }
     return TYPECHECK_OK;
 }
-static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef *out_type, int *out_literal);
-static TypecheckStatus check_array_init_elements(Checker *checker, const Expr *init, SymTypeRef array_type);
+static TypecheckStatus check_expr(Checker *checker, const Expr *expr, NollTypeRef *out_type, int *out_literal);
+static TypecheckStatus check_array_init_elements(Checker *checker, const Expr *init, NollTypeRef array_type);
 static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt);
 static int is_float_literal(const char *lexeme){
     return lexeme && (strchr(lexeme, '.') || strchr(lexeme, 'e') || strchr(lexeme, 'E'));
 }
-static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef *out_type, int *out_literal){
+static TypecheckStatus check_call(Checker *checker, const Expr *expr, NollTypeRef *out_type, int *out_literal){
     *out_literal = 0;
     const char *name = expr->as.call.name;
     size_t count = expr->as.call.argument_count;
     {
-        int nominal_id = sym_types_find(name, strlen(name));
-        const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
+        int nominal_id = noll_types_find(name, strlen(name));
+        const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
         if (entry && entry->is_enum && !func_lookup(checker, name)){
             if (count != 1){
                 diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, invalid_ref(), invalid_ref());
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
             if (status != TYPECHECK_OK)
@@ -421,14 +421,14 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef
                 diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(entry->underlying), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = sym_type_ref_nominal(nominal_id);
+            *out_type = noll_type_ref_nominal(nominal_id);
             return TYPECHECK_OK;
         }
     }
     {
         const VarBinding *var_binding = var_lookup_binding(checker, name);
-        if (var_binding && var_binding->type.kind == SYM_TYPE_REF_FUNC){
-            const SymFuncSig *sig = sym_types_func_signature(var_binding->type.nominal_id);
+        if (var_binding && var_binding->type.kind == NOLL_TYPE_REF_FUNC){
+            const NollFuncSig *sig = noll_types_func_signature(var_binding->type.nominal_id);
             if (!sig){
                 diag_expr(checker, TYPECHECK_UNSUPPORTED_TYPE, expr, invalid_ref(), var_binding->type);
                 return TYPECHECK_UNSUPPORTED_TYPE;
@@ -438,9 +438,9 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
             for (size_t i = 0; i < count; i++){
-                SymTypeRef arg = invalid_ref();
+                NollTypeRef arg = invalid_ref();
                 int literal = 0;
-                if (sig->parameters[i].kind == SYM_TYPE_REF_ARRAY &&
+                if (sig->parameters[i].kind == NOLL_TYPE_REF_ARRAY &&
                     expr->as.call.arguments[i]->kind == EXPR_ARRAY_INIT){
                     TypecheckStatus astatus = check_array_init_elements(checker, expr->as.call.arguments[i], sig->parameters[i]);
                     if (astatus != TYPECHECK_OK)
@@ -467,10 +467,10 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef
     }
     if (eval_is_builtin_function(name)){
         {
-            static const struct { const char *name; SymType type; } conversions[] = {
-                {"to_i8", SYM_TYPE_I8}, {"to_i16", SYM_TYPE_I16},
-                {"to_u8", SYM_TYPE_U8}, {"to_u16", SYM_TYPE_U16},
-                {"to_u32", SYM_TYPE_U32}, {"to_u64", SYM_TYPE_U64}, {"to_char", SYM_TYPE_CHAR}
+            static const struct { const char *name; NollType type; } conversions[] = {
+                {"to_i8", NOLL_TYPE_I8}, {"to_i16", NOLL_TYPE_I16},
+                {"to_u8", NOLL_TYPE_U8}, {"to_u16", NOLL_TYPE_U16},
+                {"to_u32", NOLL_TYPE_U32}, {"to_u64", NOLL_TYPE_U64}, {"to_char", NOLL_TYPE_CHAR}
             };
             for (size_t ci = 0; ci < sizeof(conversions) / sizeof(conversions[0]); ci++){
                 if (strcmp(name, conversions[ci].name) == 0){
@@ -478,12 +478,12 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef
                         diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(conversions[ci].type), invalid_ref());
                         return TYPECHECK_WRONG_ARGUMENT_COUNT;
                     }
-                    SymTypeRef arg = invalid_ref();
+                    NollTypeRef arg = invalid_ref();
                     int literal = 0;
                     TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
                     if (status != TYPECHECK_OK)
                         return status;
-                    if (arg.kind != SYM_TYPE_REF_SCALAR && !(arg.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(arg.nominal_id) && sym_types_nominal(arg.nominal_id)->is_enum && !sym_types_enum_tagged(arg.nominal_id))){
+                    if (arg.kind != NOLL_TYPE_REF_SCALAR && !(arg.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(arg.nominal_id) && noll_types_nominal(arg.nominal_id)->is_enum && !noll_types_enum_tagged(arg.nominal_id))){
                         diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(conversions[ci].type), arg);
                         return TYPECHECK_TYPE_MISMATCH;
                     }
@@ -494,151 +494,151 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef
         }
         if (strcmp(name, "to_i64") == 0){
             if (count != 1){
-                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_I64), scalar_ref(SYM_TYPE_INVALID));
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_I64), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (arg.kind != SYM_TYPE_REF_SCALAR && !(arg.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(arg.nominal_id) && sym_types_nominal(arg.nominal_id)->is_enum && !sym_types_enum_tagged(arg.nominal_id))){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_I64), arg);
+            if (arg.kind != NOLL_TYPE_REF_SCALAR && !(arg.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(arg.nominal_id) && noll_types_nominal(arg.nominal_id)->is_enum && !noll_types_enum_tagged(arg.nominal_id))){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_I64), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = scalar_ref(SYM_TYPE_I64);
+            *out_type = scalar_ref(NOLL_TYPE_I64);
             return TYPECHECK_OK;
         }
         if (strcmp(name, "to_i32") == 0){
             if (count != 1){
-                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_I32), scalar_ref(SYM_TYPE_INVALID));
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_I32), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (arg.kind != SYM_TYPE_REF_SCALAR && !(arg.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(arg.nominal_id) && sym_types_nominal(arg.nominal_id)->is_enum && !sym_types_enum_tagged(arg.nominal_id))){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_I32), arg);
+            if (arg.kind != NOLL_TYPE_REF_SCALAR && !(arg.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(arg.nominal_id) && noll_types_nominal(arg.nominal_id)->is_enum && !noll_types_enum_tagged(arg.nominal_id))){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_I32), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = scalar_ref(SYM_TYPE_I32);
+            *out_type = scalar_ref(NOLL_TYPE_I32);
             return TYPECHECK_OK;
         }
         if (strcmp(name, "to_f64") == 0){
             if (count != 1){
-                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_F64), scalar_ref(SYM_TYPE_INVALID));
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_F64), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (arg.kind != SYM_TYPE_REF_SCALAR && !(arg.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(arg.nominal_id) && sym_types_nominal(arg.nominal_id)->is_enum && !sym_types_enum_tagged(arg.nominal_id))){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_F64), arg);
+            if (arg.kind != NOLL_TYPE_REF_SCALAR && !(arg.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(arg.nominal_id) && noll_types_nominal(arg.nominal_id)->is_enum && !noll_types_enum_tagged(arg.nominal_id))){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_F64), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = scalar_ref(SYM_TYPE_F64);
+            *out_type = scalar_ref(NOLL_TYPE_F64);
             return TYPECHECK_OK;
         }
         if (strcmp(name, "ptr_add") == 0){
             if (count != 2){
-                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_I64), scalar_ref(SYM_TYPE_INVALID));
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_I64), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef base = invalid_ref();
+            NollTypeRef base = invalid_ref();
             int base_literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &base, &base_literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (base.kind != SYM_TYPE_REF_POINTER && base.kind != SYM_TYPE_REF_NULL){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, sym_type_ref_pointer(SYM_TYPE_U8, 0), base);
+            if (base.kind != NOLL_TYPE_REF_POINTER && base.kind != NOLL_TYPE_REF_NULL){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, noll_type_ref_pointer(NOLL_TYPE_U8, 0), base);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            SymTypeRef offset = invalid_ref();
+            NollTypeRef offset = invalid_ref();
             int offset_literal = 0;
             status = check_expr(checker, expr->as.call.arguments[1], &offset, &offset_literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (!scalar_compatible(checker, SYM_TYPE_I64, offset, offset_literal)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_I64), offset);
+            if (!scalar_compatible(checker, NOLL_TYPE_I64, offset, offset_literal)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_I64), offset);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = base.kind == SYM_TYPE_REF_NULL ? sym_type_ref_pointer(SYM_TYPE_U8, 0) : base;
+            *out_type = base.kind == NOLL_TYPE_REF_NULL ? noll_type_ref_pointer(NOLL_TYPE_U8, 0) : base;
             return TYPECHECK_OK;
         }
         if (strcmp(name, "alloc") == 0){
             if (count != 1){
-                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_I64), scalar_ref(SYM_TYPE_INVALID));
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_I64), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (!scalar_compatible(checker, SYM_TYPE_I64, arg, literal)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_I64), arg);
+            if (!scalar_compatible(checker, NOLL_TYPE_I64, arg, literal)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_I64), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = sym_type_ref_pointer(SYM_TYPE_U8, 0);
+            *out_type = noll_type_ref_pointer(NOLL_TYPE_U8, 0);
             return TYPECHECK_OK;
         }
         if (strcmp(name, "free") == 0){
             if (count != 1){
-                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_VOID), scalar_ref(SYM_TYPE_INVALID));
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_VOID), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_WRONG_ARGUMENT_COUNT;
             }
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (arg.kind != SYM_TYPE_REF_POINTER && arg.kind != SYM_TYPE_REF_NULL){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, sym_type_ref_pointer(SYM_TYPE_U8, 0), arg);
+            if (arg.kind != NOLL_TYPE_REF_POINTER && arg.kind != NOLL_TYPE_REF_NULL){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, noll_type_ref_pointer(NOLL_TYPE_U8, 0), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = scalar_ref(SYM_TYPE_VOID);
+            *out_type = scalar_ref(NOLL_TYPE_VOID);
             return TYPECHECK_OK;
         }
         size_t expected = strcmp(name, "input") == 0 ? 0 :
                           strcmp(name, "pow") == 0 ? 2 : 1;
         if (count != expected){
-            diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_F64), scalar_ref(SYM_TYPE_INVALID));
+            diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_F64), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_WRONG_ARGUMENT_COUNT;
         }
         for (size_t i = 0; i < count; i++){
-            SymTypeRef arg = invalid_ref();
+            NollTypeRef arg = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.call.arguments[i], &arg, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (!scalar_compatible(checker, SYM_TYPE_F64, arg, literal)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_F64), arg);
+            if (!scalar_compatible(checker, NOLL_TYPE_F64, arg, literal)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_F64), arg);
                 return TYPECHECK_TYPE_MISMATCH;
             }
         }
-        *out_type = scalar_ref(SYM_TYPE_F64);
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
     const FuncBinding *target = func_lookup(checker, name);
     if (!target){
-        diag_expr(checker, TYPECHECK_UNDEFINED_FUNCTION, expr, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+        diag_expr(checker, TYPECHECK_UNDEFINED_FUNCTION, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_UNDEFINED_FUNCTION;
     }
     if (count != target->parameter_count){
-        diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+        diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_WRONG_ARGUMENT_COUNT;
     }
     /* Copy the signature first: checking an argument cannot mutate
      * the binding, but keep the values in locals for clarity. */
-    SymTypeRef return_type = target->return_type;
+    NollTypeRef return_type = target->return_type;
     for (size_t i = 0; i < count; i++){
-        SymTypeRef arg = invalid_ref();
+        NollTypeRef arg = invalid_ref();
         int literal = 0;
-        if (target->parameter_types && target->parameter_types[i].kind == SYM_TYPE_REF_ARRAY &&
+        if (target->parameter_types && target->parameter_types[i].kind == NOLL_TYPE_REF_ARRAY &&
             expr->as.call.arguments[i]->kind == EXPR_ARRAY_INIT){
             TypecheckStatus status = check_array_init_elements(checker, expr->as.call.arguments[i], target->parameter_types[i]);
             if (status != TYPECHECK_OK)
@@ -656,10 +656,10 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, SymTypeRef
     *out_type = return_type;
     return TYPECHECK_OK;
 }
-static TypecheckStatus check_binary(Checker *checker, const Expr *expr, SymTypeRef *out_type, int *out_literal){
+static TypecheckStatus check_binary(Checker *checker, const Expr *expr, NollTypeRef *out_type, int *out_literal){
     *out_literal = 0;
-    SymTypeRef left_ref = invalid_ref();
-    SymTypeRef right_ref = invalid_ref();
+    NollTypeRef left_ref = invalid_ref();
+    NollTypeRef right_ref = invalid_ref();
     int left_literal = 0;
     int right_literal = 0;
     TypecheckStatus status = check_expr(checker, expr->as.binary.left, &left_ref, &left_literal);
@@ -669,73 +669,73 @@ static TypecheckStatus check_binary(Checker *checker, const Expr *expr, SymTypeR
     if (status != TYPECHECK_OK)
         return status;
     BinaryOp op = expr->as.binary.op;
-    if (left_ref.kind == SYM_TYPE_REF_ARRAY || right_ref.kind == SYM_TYPE_REF_ARRAY){
+    if (left_ref.kind == NOLL_TYPE_REF_ARRAY || right_ref.kind == NOLL_TYPE_REF_ARRAY){
         diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, left_ref, right_ref);
         return TYPECHECK_TYPE_MISMATCH;
     }
-    if ((left_ref.kind == SYM_TYPE_REF_NOMINAL && sym_types_enum_tagged(left_ref.nominal_id)) ||
-        (right_ref.kind == SYM_TYPE_REF_NOMINAL && sym_types_enum_tagged(right_ref.nominal_id))){
+    if ((left_ref.kind == NOLL_TYPE_REF_NOMINAL && noll_types_enum_tagged(left_ref.nominal_id)) ||
+        (right_ref.kind == NOLL_TYPE_REF_NOMINAL && noll_types_enum_tagged(right_ref.nominal_id))){
         diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, left_ref, right_ref);
         return TYPECHECK_TYPE_MISMATCH;
     }
-    if (left_ref.kind == SYM_TYPE_REF_POINTER || right_ref.kind == SYM_TYPE_REF_POINTER){
+    if (left_ref.kind == NOLL_TYPE_REF_POINTER || right_ref.kind == NOLL_TYPE_REF_POINTER){
         int equality = op == BINARY_EQ || op == BINARY_NE;
-        if (equality && left_ref.kind == SYM_TYPE_REF_POINTER && right_ref.kind == SYM_TYPE_REF_POINTER &&
+        if (equality && left_ref.kind == NOLL_TYPE_REF_POINTER && right_ref.kind == NOLL_TYPE_REF_POINTER &&
             left_ref.scalar == right_ref.scalar){
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
             return TYPECHECK_OK;
         }
-        if (equality && ((left_ref.kind == SYM_TYPE_REF_POINTER && right_ref.kind == SYM_TYPE_REF_NULL) ||
-                         (right_ref.kind == SYM_TYPE_REF_POINTER && left_ref.kind == SYM_TYPE_REF_NULL))){
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+        if (equality && ((left_ref.kind == NOLL_TYPE_REF_POINTER && right_ref.kind == NOLL_TYPE_REF_NULL) ||
+                         (right_ref.kind == NOLL_TYPE_REF_POINTER && left_ref.kind == NOLL_TYPE_REF_NULL))){
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
             return TYPECHECK_OK;
         }
         diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, left_ref, right_ref);
         return TYPECHECK_TYPE_MISMATCH;
     }
-    if (left_ref.kind == SYM_TYPE_REF_FUNC || right_ref.kind == SYM_TYPE_REF_FUNC ||
-        (left_ref.kind == SYM_TYPE_REF_NULL && right_ref.kind == SYM_TYPE_REF_FUNC) ||
-        (right_ref.kind == SYM_TYPE_REF_NULL && left_ref.kind == SYM_TYPE_REF_FUNC)){
+    if (left_ref.kind == NOLL_TYPE_REF_FUNC || right_ref.kind == NOLL_TYPE_REF_FUNC ||
+        (left_ref.kind == NOLL_TYPE_REF_NULL && right_ref.kind == NOLL_TYPE_REF_FUNC) ||
+        (right_ref.kind == NOLL_TYPE_REF_NULL && left_ref.kind == NOLL_TYPE_REF_FUNC)){
         int equality = op == BINARY_EQ || op == BINARY_NE;
-        if (equality && left_ref.kind == SYM_TYPE_REF_FUNC && right_ref.kind == SYM_TYPE_REF_FUNC &&
+        if (equality && left_ref.kind == NOLL_TYPE_REF_FUNC && right_ref.kind == NOLL_TYPE_REF_FUNC &&
             compatible(checker, left_ref, right_ref, 0)){
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
             return TYPECHECK_OK;
         }
-        if (equality && ((left_ref.kind == SYM_TYPE_REF_FUNC && right_ref.kind == SYM_TYPE_REF_NULL) ||
-                         (right_ref.kind == SYM_TYPE_REF_FUNC && left_ref.kind == SYM_TYPE_REF_NULL))){
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+        if (equality && ((left_ref.kind == NOLL_TYPE_REF_FUNC && right_ref.kind == NOLL_TYPE_REF_NULL) ||
+                         (right_ref.kind == NOLL_TYPE_REF_FUNC && left_ref.kind == NOLL_TYPE_REF_NULL))){
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
             return TYPECHECK_OK;
         }
         diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, left_ref, right_ref);
         return TYPECHECK_TYPE_MISMATCH;
     }
-    SymType left = left_ref.kind == SYM_TYPE_REF_SCALAR ? left_ref.scalar : SYM_TYPE_INVALID;
-    SymType right = right_ref.kind == SYM_TYPE_REF_SCALAR ? right_ref.scalar : SYM_TYPE_INVALID;
+    NollType left = left_ref.kind == NOLL_TYPE_REF_SCALAR ? left_ref.scalar : NOLL_TYPE_INVALID;
+    NollType right = right_ref.kind == NOLL_TYPE_REF_SCALAR ? right_ref.scalar : NOLL_TYPE_INVALID;
     if (op == BINARY_AND || op == BINARY_OR){
         if (checker->typed){
-            if (!scalar_compatible(checker, SYM_TYPE_BOOL, left_ref, left_literal)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_BOOL), left_ref);
+            if (!scalar_compatible(checker, NOLL_TYPE_BOOL, left_ref, left_literal)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_BOOL), left_ref);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            if (!scalar_compatible(checker, SYM_TYPE_BOOL, right_ref, right_literal)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_BOOL), right_ref);
+            if (!scalar_compatible(checker, NOLL_TYPE_BOOL, right_ref, right_literal)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_BOOL), right_ref);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
         } else {
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
         }
         return TYPECHECK_OK;
     }
     if (op == BINARY_MOD){
-        if (left == SYM_TYPE_I64 && right == SYM_TYPE_I64){
-            *out_type = scalar_ref(SYM_TYPE_I64);
+        if (left == NOLL_TYPE_I64 && right == NOLL_TYPE_I64){
+            *out_type = scalar_ref(NOLL_TYPE_I64);
             *out_literal = left_literal && right_literal;
             return TYPECHECK_OK;
         }
-        diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_I64),
-                  left != SYM_TYPE_I64 ? left_ref : right_ref);
+        diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_I64),
+                  left != NOLL_TYPE_I64 ? left_ref : right_ref);
         return TYPECHECK_TYPE_MISMATCH;
     }
     if (op == BINARY_EQ || op == BINARY_NE || op == BINARY_LT ||
@@ -747,89 +747,89 @@ static TypecheckStatus check_binary(Checker *checker, const Expr *expr, SymTypeR
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, left_ref, right_ref);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        *out_type = scalar_ref(SYM_TYPE_BOOL);
+        *out_type = scalar_ref(NOLL_TYPE_BOOL);
         return TYPECHECK_OK;
     }
     if (op == BINARY_POW){
-        if (!scalar_compatible(checker, SYM_TYPE_F64, left_ref, left_literal) || !scalar_compatible(checker, SYM_TYPE_F64, right_ref, right_literal)){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_F64),
-                      left == SYM_TYPE_I64 && !left_literal ? left_ref : right_ref);
+        if (!scalar_compatible(checker, NOLL_TYPE_F64, left_ref, left_literal) || !scalar_compatible(checker, NOLL_TYPE_F64, right_ref, right_literal)){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_F64),
+                      left == NOLL_TYPE_I64 && !left_literal ? left_ref : right_ref);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        *out_type = scalar_ref(SYM_TYPE_F64);
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
     /* Arithmetic: both integer yields integer; an integer literal
      * adapts to a floating operand; anything else must already match. */
-    if (left == SYM_TYPE_I64 && right == SYM_TYPE_I64){
-        *out_type = scalar_ref(SYM_TYPE_I64);
+    if (left == NOLL_TYPE_I64 && right == NOLL_TYPE_I64){
+        *out_type = scalar_ref(NOLL_TYPE_I64);
         *out_literal = left_literal && right_literal;
         return TYPECHECK_OK;
     }
     /* Char arithmetic promotes to i64 (C-style integer promotion). */
-    if ((left == SYM_TYPE_CHAR || right == SYM_TYPE_CHAR) &&
-        (left == SYM_TYPE_CHAR || left == SYM_TYPE_I64) &&
-        (right == SYM_TYPE_CHAR || right == SYM_TYPE_I64)){
-        *out_type = scalar_ref(SYM_TYPE_I64);
+    if ((left == NOLL_TYPE_CHAR || right == NOLL_TYPE_CHAR) &&
+        (left == NOLL_TYPE_CHAR || left == NOLL_TYPE_I64) &&
+        (right == NOLL_TYPE_CHAR || right == NOLL_TYPE_I64)){
+        *out_type = scalar_ref(NOLL_TYPE_I64);
         return TYPECHECK_OK;
     }
-    if (left == SYM_TYPE_F64 && right == SYM_TYPE_F64){
-        *out_type = scalar_ref(SYM_TYPE_F64);
+    if (left == NOLL_TYPE_F64 && right == NOLL_TYPE_F64){
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
-    if (left == SYM_TYPE_F64 && right == SYM_TYPE_I64 && right_literal){
-        *out_type = scalar_ref(SYM_TYPE_F64);
+    if (left == NOLL_TYPE_F64 && right == NOLL_TYPE_I64 && right_literal){
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
-    if (left == SYM_TYPE_I64 && left_literal && right == SYM_TYPE_F64){
-        *out_type = scalar_ref(SYM_TYPE_F64);
+    if (left == NOLL_TYPE_I64 && left_literal && right == NOLL_TYPE_F64){
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
-    if (!checker->typed && left == SYM_TYPE_BOOL && right == SYM_TYPE_F64){
-        *out_type = scalar_ref(SYM_TYPE_F64);
+    if (!checker->typed && left == NOLL_TYPE_BOOL && right == NOLL_TYPE_F64){
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
-    if (!checker->typed && left == SYM_TYPE_F64 && right == SYM_TYPE_BOOL){
-        *out_type = scalar_ref(SYM_TYPE_F64);
+    if (!checker->typed && left == NOLL_TYPE_F64 && right == NOLL_TYPE_BOOL){
+        *out_type = scalar_ref(NOLL_TYPE_F64);
         return TYPECHECK_OK;
     }
-    if (!checker->typed && (left == SYM_TYPE_BOOL || right == SYM_TYPE_BOOL)){
-        SymType other = left == SYM_TYPE_BOOL ? right : left;
-        if (other == SYM_TYPE_BOOL || other == SYM_TYPE_F64){
-            *out_type = scalar_ref(SYM_TYPE_F64);
+    if (!checker->typed && (left == NOLL_TYPE_BOOL || right == NOLL_TYPE_BOOL)){
+        NollType other = left == NOLL_TYPE_BOOL ? right : left;
+        if (other == NOLL_TYPE_BOOL || other == NOLL_TYPE_F64){
+            *out_type = scalar_ref(NOLL_TYPE_F64);
             return TYPECHECK_OK;
         }
-        if (other == SYM_TYPE_I64){
-            *out_type = scalar_ref(SYM_TYPE_F64);
+        if (other == NOLL_TYPE_I64){
+            *out_type = scalar_ref(NOLL_TYPE_F64);
             return TYPECHECK_OK;
         }
     }
     diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, left_ref, right_ref);
     return TYPECHECK_TYPE_MISMATCH;
 }
-static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef *out_type, int *out_literal){
+static TypecheckStatus check_expr(Checker *checker, const Expr *expr, NollTypeRef *out_type, int *out_literal){
     *out_type = invalid_ref();
     *out_literal = 0;
     if (!expr){
-        diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+        diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_INVALID_EXPRESSION;
     }
     switch (expr->kind){
     case EXPR_NUMBER:
         if (!expr->as.number.lexeme){
-            diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_INVALID_EXPRESSION;
         }
-        *out_type = scalar_ref(is_float_literal(expr->as.number.lexeme) ? SYM_TYPE_F64 : SYM_TYPE_I64);
+        *out_type = scalar_ref(is_float_literal(expr->as.number.lexeme) ? NOLL_TYPE_F64 : NOLL_TYPE_I64);
         *out_literal = 1;
         return TYPECHECK_OK;
     case EXPR_BOOL:
-        *out_type = scalar_ref(SYM_TYPE_BOOL);
+        *out_type = scalar_ref(NOLL_TYPE_BOOL);
         *out_literal = 1;
         return TYPECHECK_OK;
     case EXPR_SYMBOL: {
         if (!expr->as.symbol.name || !expr->as.symbol.name[0]){
-            diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_INVALID_EXPRESSION;
         }
         {
@@ -848,15 +848,15 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                     return TYPECHECK_UNSUPPORTED_TYPE;
                 }
                 int signature_id = target->parameter_count || 1
-                    ? sym_types_func_register(target->parameter_types, target->parameter_count, target->return_type, target->is_extern) : -1;
+                    ? noll_types_func_register(target->parameter_types, target->parameter_count, target->return_type, target->is_extern) : -1;
                 if (signature_id < 0){
                     diag_expr(checker, TYPECHECK_OUT_OF_MEMORY, expr, invalid_ref(), invalid_ref());
                     return TYPECHECK_OUT_OF_MEMORY;
                 }
-                *out_type = sym_type_ref_func(signature_id);
+                *out_type = noll_type_ref_func(signature_id);
                 return TYPECHECK_OK;
             }
-            if (binding->type.kind == SYM_TYPE_REF_ARRAY && binding->depth < checker->function_depth){
+            if (binding->type.kind == NOLL_TYPE_REF_ARRAY && binding->depth < checker->function_depth){
                 diag_expr(checker, TYPECHECK_UNSUPPORTED_TYPE, expr, invalid_ref(), binding->type);
                 return TYPECHECK_UNSUPPORTED_TYPE;
             }
@@ -868,17 +868,17 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         if (expr->as.unary.op == UNARY_ADDR){
             const Expr *operand_expr = expr->as.unary.operand;
             if (operand_expr->kind == EXPR_SYMBOL){
-                SymTypeRef target = invalid_ref();
+                NollTypeRef target = invalid_ref();
                 int literal = 0;
                 TypecheckStatus status = check_expr(checker, operand_expr, &target, &literal);
                 if (status != TYPECHECK_OK)
                     return status;
-                if (target.kind == SYM_TYPE_REF_ARRAY)
-                    *out_type = target.elem_nominal >= 0 ? sym_type_ref_pointer_nominal(target.elem_nominal, 0) : sym_type_ref_pointer(target.scalar, 0);
-                else if (target.kind == SYM_TYPE_REF_SCALAR)
-                    *out_type = sym_type_ref_pointer(target.scalar, 0);
-                else if (target.kind == SYM_TYPE_REF_NOMINAL)
-                    *out_type = sym_type_ref_pointer_nominal(target.nominal_id, 0);
+                if (target.kind == NOLL_TYPE_REF_ARRAY)
+                    *out_type = target.elem_nominal >= 0 ? noll_type_ref_pointer_nominal(target.elem_nominal, 0) : noll_type_ref_pointer(target.scalar, 0);
+                else if (target.kind == NOLL_TYPE_REF_SCALAR)
+                    *out_type = noll_type_ref_pointer(target.scalar, 0);
+                else if (target.kind == NOLL_TYPE_REF_NOMINAL)
+                    *out_type = noll_type_ref_pointer_nominal(target.nominal_id, 0);
                 else {
                     diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), target);
                     return TYPECHECK_TYPE_MISMATCH;
@@ -886,19 +886,19 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                 return TYPECHECK_OK;
             }
             if (operand_expr->kind == EXPR_FIELD){
-                SymTypeRef field_type = invalid_ref();
+                NollTypeRef field_type = invalid_ref();
                 int literal = 0;
                 TypecheckStatus status = check_expr(checker, operand_expr, &field_type, &literal);
                 if (status != TYPECHECK_OK)
                     return status;
-                if (field_type.kind == SYM_TYPE_REF_ARRAY)
+                if (field_type.kind == NOLL_TYPE_REF_ARRAY)
                     *out_type = field_type.elem_nominal >= 0
-                        ? sym_type_ref_pointer_nominal(field_type.elem_nominal, 0)
-                        : sym_type_ref_pointer(field_type.scalar, 0);
-                else if (field_type.kind == SYM_TYPE_REF_NOMINAL)
-                    *out_type = sym_type_ref_pointer_nominal(field_type.nominal_id, 0);
-                else if (field_type.kind == SYM_TYPE_REF_SCALAR)
-                    *out_type = sym_type_ref_pointer(field_type.scalar, 0);
+                        ? noll_type_ref_pointer_nominal(field_type.elem_nominal, 0)
+                        : noll_type_ref_pointer(field_type.scalar, 0);
+                else if (field_type.kind == NOLL_TYPE_REF_NOMINAL)
+                    *out_type = noll_type_ref_pointer_nominal(field_type.nominal_id, 0);
+                else if (field_type.kind == NOLL_TYPE_REF_SCALAR)
+                    *out_type = noll_type_ref_pointer(field_type.scalar, 0);
                 else {
                     diag_expr(checker, TYPECHECK_UNSUPPORTED_TYPE, expr, invalid_ref(), field_type);
                     return TYPECHECK_UNSUPPORTED_TYPE;
@@ -906,7 +906,7 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                 return TYPECHECK_OK;
             }
             if (operand_expr->kind == EXPR_INDEX){
-                SymTypeRef element = invalid_ref();
+                NollTypeRef element = invalid_ref();
                 int literal = 0;
                 TypecheckStatus status = check_expr(checker, operand_expr, &element, &literal);
                 if (status != TYPECHECK_OK)
@@ -914,19 +914,19 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                 /* &a[i] on a whole array is mutable; through a const
                  * pointer it stays const (handled by index checking
                  * of the base in check_expr for the index node). */
-                *out_type = sym_type_ref_pointer(element.scalar, 0);
+                *out_type = noll_type_ref_pointer(element.scalar, 0);
                 if (operand_expr->as.index.base->kind == EXPR_SYMBOL){
                     /* plain array variable: mutable pointer above */
                 }
                 return TYPECHECK_OK;
             }
             if (operand_expr->kind == EXPR_UNARY && operand_expr->as.unary.op == UNARY_DEREF){
-                SymTypeRef pointer = invalid_ref();
+                NollTypeRef pointer = invalid_ref();
                 int literal = 0;
                 TypecheckStatus status = check_expr(checker, operand_expr->as.unary.operand, &pointer, &literal);
                 if (status != TYPECHECK_OK)
                     return status;
-                if (pointer.kind != SYM_TYPE_REF_POINTER){
+                if (pointer.kind != NOLL_TYPE_REF_POINTER){
                     diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), pointer);
                     return TYPECHECK_TYPE_MISMATCH;
                 }
@@ -937,46 +937,46 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
             return TYPECHECK_INVALID_EXPRESSION;
         }
         if (expr->as.unary.op == UNARY_DEREF){
-            SymTypeRef pointer = invalid_ref();
+            NollTypeRef pointer = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.unary.operand, &pointer, &literal);
             if (status != TYPECHECK_OK)
                 return status;
-            if (pointer.kind != SYM_TYPE_REF_POINTER){
+            if (pointer.kind != NOLL_TYPE_REF_POINTER){
                 diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr,
-                          pointer.kind == SYM_TYPE_REF_SCALAR ? sym_type_ref_pointer(pointer.scalar, 0) : invalid_ref(),
+                          pointer.kind == NOLL_TYPE_REF_SCALAR ? noll_type_ref_pointer(pointer.scalar, 0) : invalid_ref(),
                           pointer);
                 return TYPECHECK_TYPE_MISMATCH;
             }
             *out_type = scalar_ref(pointer.scalar);
             return TYPECHECK_OK;
         }
-        SymTypeRef operand_ref = invalid_ref();
+        NollTypeRef operand_ref = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, expr->as.unary.operand, &operand_ref, &literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (operand_ref.kind != SYM_TYPE_REF_SCALAR){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_F64), operand_ref);
+        if (operand_ref.kind != NOLL_TYPE_REF_SCALAR){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_F64), operand_ref);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        SymType operand = operand_ref.scalar;
+        NollType operand = operand_ref.scalar;
         if (expr->as.unary.op == UNARY_NOT){
-            if (checker->typed && !scalar_compatible(checker, SYM_TYPE_BOOL, operand_ref, literal)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_BOOL), operand_ref);
+            if (checker->typed && !scalar_compatible(checker, NOLL_TYPE_BOOL, operand_ref, literal)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_BOOL), operand_ref);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            *out_type = scalar_ref(SYM_TYPE_BOOL);
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
             *out_literal = 0;
             return TYPECHECK_OK;
         }
-        if (operand == SYM_TYPE_BOOL && !checker->typed && expr->as.unary.op == UNARY_NEGATIVE){
-            *out_type = scalar_ref(SYM_TYPE_F64);
+        if (operand == NOLL_TYPE_BOOL && !checker->typed && expr->as.unary.op == UNARY_NEGATIVE){
+            *out_type = scalar_ref(NOLL_TYPE_F64);
             *out_literal = 0;
             return TYPECHECK_OK;
         }
-        if (operand == SYM_TYPE_BOOL && checker->typed){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(SYM_TYPE_I64), operand_ref);
+        if (operand == NOLL_TYPE_BOOL && checker->typed){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_I64), operand_ref);
             return TYPECHECK_TYPE_MISMATCH;
         }
         *out_type = operand_ref;
@@ -984,17 +984,17 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         return TYPECHECK_OK;
     }
     case EXPR_CHAR:
-        *out_type = scalar_ref(SYM_TYPE_CHAR);
+        *out_type = scalar_ref(NOLL_TYPE_CHAR);
         *out_literal = 0;
         return TYPECHECK_OK;
     case EXPR_STRING:
-        *out_type = sym_type_ref_pointer(SYM_TYPE_CHAR, 1);
+        *out_type = noll_type_ref_pointer(NOLL_TYPE_CHAR, 1);
         *out_literal = 0;
         return TYPECHECK_OK;
     case EXPR_NULL: {
-        SymTypeRef null_ref;
-        null_ref.kind = SYM_TYPE_REF_NULL;
-        null_ref.scalar = SYM_TYPE_INVALID;
+        NollTypeRef null_ref;
+        null_ref.kind = NOLL_TYPE_REF_NULL;
+        null_ref.scalar = NOLL_TYPE_INVALID;
         null_ref.pointee_const = 0;
         null_ref.array_length = 0;
         *out_type = null_ref;
@@ -1002,8 +1002,8 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         return TYPECHECK_OK;
     }
     case EXPR_INDEX: {
-        SymTypeRef base = invalid_ref();
-        SymTypeRef index = invalid_ref();
+        NollTypeRef base = invalid_ref();
+        NollTypeRef index = invalid_ref();
         int base_literal = 0;
         int index_literal = 0;
         TypecheckStatus status = check_expr(checker, expr->as.index.base, &base, &base_literal);
@@ -1012,11 +1012,11 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         status = check_expr(checker, expr->as.index.index, &index, &index_literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (!scalar_compatible(checker, SYM_TYPE_I64, index, index_literal)){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr->as.index.index, scalar_ref(SYM_TYPE_I64), index);
+        if (!scalar_compatible(checker, NOLL_TYPE_I64, index, index_literal)){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr->as.index.index, scalar_ref(NOLL_TYPE_I64), index);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        if (base.kind == SYM_TYPE_REF_ARRAY || base.kind == SYM_TYPE_REF_POINTER){
+        if (base.kind == NOLL_TYPE_REF_ARRAY || base.kind == NOLL_TYPE_REF_POINTER){
             *out_type = scalar_ref(base.scalar);
             return TYPECHECK_OK;
         }
@@ -1032,40 +1032,40 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
             const char *base_name = expr->as.field.base->as.symbol.name;
             const VarBinding *binding = var_lookup_binding(checker, base_name);
             if (!binding){
-                int nominal_id = sym_types_find(base_name, strlen(base_name));
-                const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
+                int nominal_id = noll_types_find(base_name, strlen(base_name));
+                const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
                 if (entry && entry->is_enum){
-                    const SymField *variant = sym_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
+                    const NollField *variant = noll_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
                     if (!variant){
                         diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), invalid_ref());
                         return TYPECHECK_UNDEFINED_VARIABLE;
                     }
                     if (variant->payload_count){
-                        diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, sym_type_ref_nominal(nominal_id), invalid_ref());
+                        diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, noll_type_ref_nominal(nominal_id), invalid_ref());
                         return TYPECHECK_TYPE_MISMATCH;
                     }
-                    *out_type = sym_type_ref_nominal(nominal_id);
+                    *out_type = noll_type_ref_nominal(nominal_id);
                     return TYPECHECK_OK;
                 }
             }
         }
-        SymTypeRef base = invalid_ref();
+        NollTypeRef base = invalid_ref();
         int base_literal = 0;
         TypecheckStatus status = check_expr(checker, expr->as.field.base, &base, &base_literal);
         if (status != TYPECHECK_OK)
             return status;
         int nominal_id = -1;
-        if (base.kind == SYM_TYPE_REF_NOMINAL)
+        if (base.kind == NOLL_TYPE_REF_NOMINAL)
             nominal_id = base.nominal_id;
-        else if (base.kind == SYM_TYPE_REF_POINTER && base.pointee_nominal >= 0)
+        else if (base.kind == NOLL_TYPE_REF_POINTER && base.pointee_nominal >= 0)
             nominal_id = base.pointee_nominal;
         if (nominal_id < 0){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), base);
             return TYPECHECK_TYPE_MISMATCH;
         }
         {
-            const SymNominal *entry = sym_types_nominal(nominal_id);
-            const SymField *field = entry ? sym_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field)) : NULL;
+            const NollNominal *entry = noll_types_nominal(nominal_id);
+            const NollField *field = entry ? noll_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field)) : NULL;
             if (!field){
                 diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), base);
                 return TYPECHECK_UNDEFINED_VARIABLE;
@@ -1075,26 +1075,26 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         return TYPECHECK_OK;
     }
     case EXPR_TRY: {
-        SymTypeRef scrutinee_type = invalid_ref();
+        NollTypeRef scrutinee_type = invalid_ref();
         int scrutinee_literal = 0;
         TypecheckStatus status = check_expr(checker, expr->as.try_expr.operand, &scrutinee_type, &scrutinee_literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (!checker->in_function || scrutinee_type.kind != SYM_TYPE_REF_NOMINAL ||
-            !sym_types_enum_tagged(scrutinee_type.nominal_id)){
+        if (!checker->in_function || scrutinee_type.kind != NOLL_TYPE_REF_NOMINAL ||
+            !noll_types_enum_tagged(scrutinee_type.nominal_id)){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), scrutinee_type);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        const SymNominal *entry = sym_types_nominal(scrutinee_type.nominal_id);
-        const SymField *ok_variant = sym_types_field(scrutinee_type.nominal_id, "Ok", 2);
-        const SymField *err_variant = sym_types_field(scrutinee_type.nominal_id, "Err", 3);
-        SymTypeRef return_type = checker->current_return;
-        const SymNominal *return_entry = return_type.kind == SYM_TYPE_REF_NOMINAL
-            ? sym_types_nominal(return_type.nominal_id) : NULL;
-        const SymField *return_err = return_entry ? sym_types_field(return_type.nominal_id, "Err", 3) : NULL;
+        const NollNominal *entry = noll_types_nominal(scrutinee_type.nominal_id);
+        const NollField *ok_variant = noll_types_field(scrutinee_type.nominal_id, "Ok", 2);
+        const NollField *err_variant = noll_types_field(scrutinee_type.nominal_id, "Err", 3);
+        NollTypeRef return_type = checker->current_return;
+        const NollNominal *return_entry = return_type.kind == NOLL_TYPE_REF_NOMINAL
+            ? noll_types_nominal(return_type.nominal_id) : NULL;
+        const NollField *return_err = return_entry ? noll_types_field(return_type.nominal_id, "Err", 3) : NULL;
         if (!entry || !ok_variant || !err_variant || ok_variant->payload_count != 1 ||
             err_variant->payload_count != 1 || !return_entry || !return_entry->is_enum ||
-            !sym_types_enum_tagged(return_type.nominal_id) || !return_err || return_err->payload_count != 1 ||
+            !noll_types_enum_tagged(return_type.nominal_id) || !return_err || return_err->payload_count != 1 ||
             !compatible(checker, return_err->payload_types[0], err_variant->payload_types[0], 0)){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, return_type, scrutinee_type);
             return TYPECHECK_TYPE_MISMATCH;
@@ -1103,12 +1103,12 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         return TYPECHECK_OK;
     }
     case EXPR_VARIANT_CTOR: {
-        const SymNominal *entry = sym_types_nominal(expr->as.variant_ctor.nominal_id);
+        const NollNominal *entry = noll_types_nominal(expr->as.variant_ctor.nominal_id);
         if (!entry || !entry->is_enum || !entry->defined){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), invalid_ref());
             return TYPECHECK_TYPE_MISMATCH;
         }
-        const SymField *variant = sym_types_field(expr->as.variant_ctor.nominal_id,
+        const NollField *variant = noll_types_field(expr->as.variant_ctor.nominal_id,
             expr->as.variant_ctor.variant, strlen(expr->as.variant_ctor.variant));
         if (!variant){
             diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), invalid_ref());
@@ -1119,15 +1119,15 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
             return TYPECHECK_WRONG_ARGUMENT_COUNT;
         }
         for (size_t i = 0; i < variant->payload_count; i++){
-            SymTypeRef payload = variant->payload_types[i];
+            NollTypeRef payload = variant->payload_types[i];
             const Expr *arg_expr = expr->as.variant_ctor.arguments[i];
-            if (payload.kind == SYM_TYPE_REF_ARRAY && arg_expr->kind == EXPR_ARRAY_INIT){
+            if (payload.kind == NOLL_TYPE_REF_ARRAY && arg_expr->kind == EXPR_ARRAY_INIT){
                 TypecheckStatus status = check_array_init_elements(checker, arg_expr, payload);
                 if (status != TYPECHECK_OK)
                     return status;
                 continue;
             }
-            SymTypeRef arg_type = invalid_ref();
+            NollTypeRef arg_type = invalid_ref();
             int literal = 0;
             TypecheckStatus status = check_expr(checker, arg_expr, &arg_type, &literal);
             if (status != TYPECHECK_OK)
@@ -1137,17 +1137,17 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                 return TYPECHECK_TYPE_MISMATCH;
             }
         }
-        *out_type = sym_type_ref_nominal(expr->as.variant_ctor.nominal_id);
+        *out_type = noll_type_ref_nominal(expr->as.variant_ctor.nominal_id);
         return TYPECHECK_OK;
     }
     case EXPR_MATCH: {
-        SymTypeRef scrutinee_type = invalid_ref();
+        NollTypeRef scrutinee_type = invalid_ref();
         int scrutinee_literal = 0;
         TypecheckStatus status = check_expr(checker, expr->as.match.scrutinee, &scrutinee_type, &scrutinee_literal);
         if (status != TYPECHECK_OK)
             return status;
-        const SymNominal *entry = scrutinee_type.kind == SYM_TYPE_REF_NOMINAL
-            ? sym_types_nominal(scrutinee_type.nominal_id) : NULL;
+        const NollNominal *entry = scrutinee_type.kind == NOLL_TYPE_REF_NOMINAL
+            ? noll_types_nominal(scrutinee_type.nominal_id) : NULL;
         if (!entry || !entry->is_enum){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), scrutinee_type);
             return TYPECHECK_TYPE_MISMATCH;
@@ -1160,11 +1160,11 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         if (!covered)
             return TYPECHECK_OUT_OF_MEMORY;
         int wildcard_seen = 0;
-        SymTypeRef result_type = invalid_ref();
+        NollTypeRef result_type = invalid_ref();
         int have_result = 0;
         for (size_t a = 0; a < expr->as.match.arm_count && status == TYPECHECK_OK; a++){
             const MatchArm *arm = &expr->as.match.arms[a];
-            const SymField *variant = NULL;
+            const NollField *variant = NULL;
             size_t variant_index = 0;
             if (arm->wildcard){
                 wildcard_seen = 1;
@@ -1174,7 +1174,7 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                     status = TYPECHECK_TYPE_MISMATCH;
                     break;
                 }
-                variant = sym_types_field(arm->nominal_id, arm->variant, strlen(arm->variant));
+                variant = noll_types_field(arm->nominal_id, arm->variant, strlen(arm->variant));
                 if (!variant){
                     diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), invalid_ref());
                     status = TYPECHECK_UNDEFINED_VARIABLE;
@@ -1215,7 +1215,7 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                     }
                 }
             }
-            SymTypeRef arm_type = invalid_ref();
+            NollTypeRef arm_type = invalid_ref();
             int arm_literal = 0;
             if (status == TYPECHECK_OK)
                 status = check_expr(checker, arm->result, &arm_type, &arm_literal);
@@ -1247,7 +1247,7 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
         return TYPECHECK_OK;
     }
     case EXPR_STRUCT_INIT: {
-        const SymNominal *entry = sym_types_nominal(expr->as.struct_init.nominal_id);
+        const NollNominal *entry = noll_types_nominal(expr->as.struct_init.nominal_id);
         if (!entry || entry->is_enum){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), invalid_ref());
             return TYPECHECK_TYPE_MISMATCH;
@@ -1256,7 +1256,7 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
          * struct field must be present (unions take exactly one). */
         for (size_t i = 0; i < expr->as.struct_init.field_count; i++){
             const char *fname = expr->as.struct_init.field_names[i];
-            const SymField *field = sym_types_field(expr->as.struct_init.nominal_id, fname, strlen(fname));
+            const NollField *field = noll_types_field(expr->as.struct_init.nominal_id, fname, strlen(fname));
             if (!field){
                 diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), invalid_ref());
                 return TYPECHECK_UNDEFINED_VARIABLE;
@@ -1267,14 +1267,14 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                     return TYPECHECK_TYPE_MISMATCH;
                 }
             }
-            if (field->type.kind == SYM_TYPE_REF_ARRAY &&
+            if (field->type.kind == NOLL_TYPE_REF_ARRAY &&
                 expr->as.struct_init.values[i]->kind == EXPR_ARRAY_INIT){
                 TypecheckStatus status = check_array_init_elements(checker, expr->as.struct_init.values[i], field->type);
                 if (status != TYPECHECK_OK)
                     return status;
                 continue;
             }
-            SymTypeRef value_type = invalid_ref();
+            NollTypeRef value_type = invalid_ref();
             int value_literal = 0;
             TypecheckStatus status = check_expr(checker, expr->as.struct_init.values[i], &value_type, &value_literal);
             if (status != TYPECHECK_OK)
@@ -1285,20 +1285,20 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
             }
         }
         if (!entry->is_union && expr->as.struct_init.field_count != entry->field_count){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, sym_type_ref_nominal(expr->as.struct_init.nominal_id), invalid_ref());
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, noll_type_ref_nominal(expr->as.struct_init.nominal_id), invalid_ref());
             return TYPECHECK_TYPE_MISMATCH;
         }
         if (entry->is_union && expr->as.struct_init.field_count != 1){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, sym_type_ref_nominal(expr->as.struct_init.nominal_id), invalid_ref());
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, noll_type_ref_nominal(expr->as.struct_init.nominal_id), invalid_ref());
             return TYPECHECK_TYPE_MISMATCH;
         }
-        *out_type = sym_type_ref_nominal(expr->as.struct_init.nominal_id);
+        *out_type = noll_type_ref_nominal(expr->as.struct_init.nominal_id);
         return TYPECHECK_OK;
     }
     case EXPR_SIZEOF: {
         size_t size = 0;
         size_t alignment = 0;
-        if (!sym_type_ref_size_align(expr->as.type_size.type, &size, &alignment)){
+        if (!noll_type_ref_size_align(expr->as.type_size.type, &size, &alignment)){
             diag_expr(checker, TYPECHECK_UNSUPPORTED_TYPE, expr, invalid_ref(), expr->as.type_size.type);
             return TYPECHECK_UNSUPPORTED_TYPE;
         }
@@ -1307,14 +1307,14 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
                 diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), expr->as.type_size.type);
                 return TYPECHECK_TYPE_MISMATCH;
             }
-            const SymField *field = sym_types_field(expr->as.type_size.type.nominal_id,
+            const NollField *field = noll_types_field(expr->as.type_size.type.nominal_id,
                 expr->as.type_size.field_name, strlen(expr->as.type_size.field_name));
             if (!field){
                 diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), invalid_ref());
                 return TYPECHECK_UNDEFINED_VARIABLE;
             }
         }
-        *out_type = scalar_ref(SYM_TYPE_I64);
+        *out_type = scalar_ref(NOLL_TYPE_I64);
         *out_literal = 1;
         return TYPECHECK_OK;
     }
@@ -1323,19 +1323,19 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, SymTypeRef
     case EXPR_CALL:
         return check_call(checker, expr, out_type, out_literal);
     }
-    diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+    diag_expr(checker, TYPECHECK_INVALID_EXPRESSION, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
     return TYPECHECK_INVALID_EXPRESSION;
 }
 static TypecheckStatus check_block(Checker *checker, const Stmt *stmt){
     if (!var_scope_enter(checker) || !func_scope_enter(checker)){
-        diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+        diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_OUT_OF_MEMORY;
     }
     TypecheckStatus status = TYPECHECK_OK;
     for (size_t i = 0; i < stmt->as.block.statement_count && status == TYPECHECK_OK; i++){
         const Stmt *child = stmt->as.block.statements[i];
         if (child && child->kind == STMT_FUNCTION && !func_declare(checker, child)){
-            diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, child, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, child, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             status = TYPECHECK_OUT_OF_MEMORY;
         }
     }
@@ -1345,25 +1345,25 @@ static TypecheckStatus check_block(Checker *checker, const Stmt *stmt){
     var_scope_exit(checker);
     return status;
 }
-static TypecheckStatus check_array_init_elements(Checker *checker, const Expr *init, SymTypeRef array_type){
+static TypecheckStatus check_array_init_elements(Checker *checker, const Expr *init, NollTypeRef array_type){
     if (init->kind != EXPR_ARRAY_INIT){
-        SymTypeRef actual = invalid_ref();
+        NollTypeRef actual = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, init, &actual, &literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (!sym_type_ref_equal(array_type, actual)){
+        if (!noll_type_ref_equal(array_type, actual)){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, init, array_type, actual);
             return TYPECHECK_TYPE_MISMATCH;
         }
         return TYPECHECK_OK;
     }
     if (init->as.array_init.element_count != array_type.array_length){
-        diag_expr(checker, TYPECHECK_TYPE_MISMATCH, init, array_type, sym_type_ref_array(array_type.scalar, init->as.array_init.element_count));
+        diag_expr(checker, TYPECHECK_TYPE_MISMATCH, init, array_type, noll_type_ref_array(array_type.scalar, init->as.array_init.element_count));
         return TYPECHECK_TYPE_MISMATCH;
     }
     for (size_t i = 0; i < init->as.array_init.element_count; i++){
-        SymTypeRef element = invalid_ref();
+        NollTypeRef element = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, init->as.array_init.elements[i], &element, &literal);
         if (status != TYPECHECK_OK)
@@ -1375,8 +1375,8 @@ static TypecheckStatus check_array_init_elements(Checker *checker, const Expr *i
     }
     return TYPECHECK_OK;
 }
-static TypecheckStatus check_function_body_implicit(Checker *checker, const Stmt *body, SymTypeRef return_type){
-    if (sym_type_ref_is_invalid(return_type))
+static TypecheckStatus check_function_body_implicit(Checker *checker, const Stmt *body, NollTypeRef return_type){
+    if (noll_type_ref_is_invalid(return_type))
         return TYPECHECK_OK;
     const Stmt *last = body;
     if (body->kind == STMT_BLOCK){
@@ -1388,7 +1388,7 @@ static TypecheckStatus check_function_body_implicit(Checker *checker, const Stmt
         return TYPECHECK_OK;
     /* Re-checking the expression is side-effect free in the checker
      * and keeps the implicit-value rule in one place. */
-    SymTypeRef type = invalid_ref();
+    NollTypeRef type = invalid_ref();
     int literal = 0;
     TypecheckStatus status = check_expr(checker, last->as.expression, &type, &literal);
     if (status != TYPECHECK_OK)
@@ -1401,12 +1401,12 @@ static TypecheckStatus check_function_body_implicit(Checker *checker, const Stmt
 }
 static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
     if (!stmt){
-        diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+        diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_INVALID_EXPRESSION;
     }
     switch (stmt->kind){
     case STMT_EXPRESSION: {
-        SymTypeRef type = invalid_ref();
+        NollTypeRef type = invalid_ref();
         int literal = 0;
         return check_expr(checker, stmt->as.expression, &type, &literal);
     }
@@ -1418,14 +1418,14 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         TypecheckStatus status = check_annotation(checker, stmt, stmt->as.let.type);
         if (status != TYPECHECK_OK)
             return status;
-        SymTypeRef declared = stmt->as.let.type;
-        int has_annotation = !sym_type_ref_is_invalid(declared);
-        if (has_annotation && declared.kind == SYM_TYPE_REF_ARRAY){
+        NollTypeRef declared = stmt->as.let.type;
+        int has_annotation = !noll_type_ref_is_invalid(declared);
+        if (has_annotation && declared.kind == NOLL_TYPE_REF_ARRAY){
             status = check_array_init_elements(checker, stmt->as.let.initializer, declared);
             if (status != TYPECHECK_OK)
                 return status;
         } else {
-            SymTypeRef type = invalid_ref();
+            NollTypeRef type = invalid_ref();
             int literal = 0;
             status = check_expr(checker, stmt->as.let.initializer, &type, &literal);
             if (status != TYPECHECK_OK)
@@ -1435,9 +1435,9 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
                 return TYPECHECK_TYPE_MISMATCH;
             }
             if (!has_annotation)
-                declared = (type.kind == SYM_TYPE_REF_FUNC || type.kind == SYM_TYPE_REF_NOMINAL ||
-                            type.kind == SYM_TYPE_REF_POINTER || type.kind == SYM_TYPE_REF_ARRAY)
-                    ? type : scalar_ref(SYM_TYPE_F64);
+                declared = (type.kind == NOLL_TYPE_REF_FUNC || type.kind == NOLL_TYPE_REF_NOMINAL ||
+                            type.kind == NOLL_TYPE_REF_POINTER || type.kind == NOLL_TYPE_REF_ARRAY)
+                    ? type : scalar_ref(NOLL_TYPE_F64);
         }
         if (!var_declare(checker, stmt->as.let.name, declared)){
             diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, invalid_ref(), invalid_ref());
@@ -1470,7 +1470,7 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
                     return TYPECHECK_INVALID_EXPRESSION;
                 }
             }
-            if (!stmt->as.function.parameter_types || sym_type_ref_is_invalid(stmt->as.function.parameter_types[i]) ){
+            if (!stmt->as.function.parameter_types || noll_type_ref_is_invalid(stmt->as.function.parameter_types[i]) ){
                 diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(),
                           stmt->as.function.parameter_types ? stmt->as.function.parameter_types[i] : invalid_ref());
                 return TYPECHECK_UNSUPPORTED_TYPE;
@@ -1479,11 +1479,11 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             if (status != TYPECHECK_OK)
                 return status;
         }
-        if (sym_type_ref_is_invalid(stmt->as.function.return_type) ){
+        if (noll_type_ref_is_invalid(stmt->as.function.return_type) ){
             diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), stmt->as.function.return_type);
             return TYPECHECK_UNSUPPORTED_TYPE;
         }
-        if (!ref_is(stmt->as.function.return_type, SYM_TYPE_VOID)){
+        if (!ref_is(stmt->as.function.return_type, NOLL_TYPE_VOID)){
             TypecheckStatus status = check_annotation(checker, stmt, stmt->as.function.return_type);
             if (status != TYPECHECK_OK)
                 return status;
@@ -1495,7 +1495,7 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         return TYPECHECK_OK;
     }
     case STMT_AGGREGATE: {
-        const SymNominal *entry = sym_types_nominal(stmt->as.aggregate.nominal_id);
+        const NollNominal *entry = noll_types_nominal(stmt->as.aggregate.nominal_id);
         if (!entry || entry->duplicate){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_INVALID_EXPRESSION;
@@ -1509,8 +1509,8 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
                     }
                 }
             }
-            if (!sym_type_is_integer(stmt->as.aggregate.underlying) ||
-                !sym_type_lowering_supported(stmt->as.aggregate.underlying)){
+            if (!noll_type_is_integer(stmt->as.aggregate.underlying) ||
+                !noll_type_lowering_supported(stmt->as.aggregate.underlying)){
                 diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), scalar_ref(stmt->as.aggregate.underlying));
                 return TYPECHECK_UNSUPPORTED_TYPE;
             }
@@ -1526,8 +1526,8 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
                 if (status != TYPECHECK_OK)
                     return status;
             }
-            if (!sym_types_layout(stmt->as.aggregate.nominal_id)){
-                diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), sym_type_ref_nominal(stmt->as.aggregate.nominal_id));
+            if (!noll_types_layout(stmt->as.aggregate.nominal_id)){
+                diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), noll_type_ref_nominal(stmt->as.aggregate.nominal_id));
                 return TYPECHECK_UNSUPPORTED_TYPE;
             }
         }
@@ -1535,22 +1535,22 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
     }
     case STMT_FUNCTION: {
         if (!stmt->as.function.name || !stmt->as.function.name[0] || !stmt->as.function.body){
-            diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_INVALID_EXPRESSION;
         }
         size_t count = stmt->as.function.parameter_count;
         if (count && !stmt->as.function.parameters){
-            diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_INVALID_EXPRESSION;
         }
         for (size_t i = 0; i < count; i++){
             if (!stmt->as.function.parameters[i] || !stmt->as.function.parameters[i][0]){
-                diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+                diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
                 return TYPECHECK_INVALID_EXPRESSION;
             }
             for (size_t j = 0; j < i; j++){
                 if (strcmp(stmt->as.function.parameters[j], stmt->as.function.parameters[i]) == 0){
-                    diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+                    diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
                     return TYPECHECK_INVALID_EXPRESSION;
                 }
             }
@@ -1561,11 +1561,11 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             }
         }
         TypecheckStatus status;
-        if (ref_is(stmt->as.function.return_type, SYM_TYPE_I32) &&
+        if (ref_is(stmt->as.function.return_type, NOLL_TYPE_I32) &&
             strcmp(stmt->as.function.name, "main") == 0 && !checker->in_function && count != 0){
-            diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), scalar_ref(SYM_TYPE_I32));
+            diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), scalar_ref(NOLL_TYPE_I32));
             return TYPECHECK_UNSUPPORTED_TYPE;
-        } else if (ref_is(stmt->as.function.return_type, SYM_TYPE_VOID)) {
+        } else if (ref_is(stmt->as.function.return_type, NOLL_TYPE_VOID)) {
             status = TYPECHECK_OK;
         } else {
             status = check_annotation(checker, stmt, stmt->as.function.return_type);
@@ -1580,18 +1580,18 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             }
         }
         if (!func_declare(checker, stmt)){
-            diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_OUT_OF_MEMORY;
         }
-        SymTypeRef saved_return = checker->current_return;
+        NollTypeRef saved_return = checker->current_return;
         int saved_depth = checker->function_depth;
         const char *saved_function = checker->current_function;
         int saved_in_function = checker->in_function;
         int saved_typed = checker->typed;
         int saved_loop_depth = checker->loop_depth;
-        int fn_typed = checker->typed || !sym_type_ref_is_invalid(stmt->as.function.return_type);
+        int fn_typed = checker->typed || !noll_type_ref_is_invalid(stmt->as.function.return_type);
         for (size_t pi = 0; pi < count && !fn_typed; pi++){
-            if (stmt->as.function.parameter_types && !sym_type_ref_is_invalid(stmt->as.function.parameter_types[pi]))
+            if (stmt->as.function.parameter_types && !noll_type_ref_is_invalid(stmt->as.function.parameter_types[pi]))
                 fn_typed = 1;
         }
         checker->current_return = stmt->as.function.return_type;
@@ -1607,13 +1607,13 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             checker->typed = saved_typed;
             checker->loop_depth = saved_loop_depth;
             checker->function_depth = saved_depth;
-            diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_OUT_OF_MEMORY;
         }
         status = TYPECHECK_OK;
         for (size_t i = 0; i < count && status == TYPECHECK_OK; i++){
             if (!var_declare(checker, stmt->as.function.parameters[i], parameter_type_of(stmt, i))){
-                diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+                diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
                 status = TYPECHECK_OUT_OF_MEMORY;
             }
         }
@@ -1633,13 +1633,13 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
     case STMT_BLOCK:
         return check_block(checker, stmt);
     case STMT_IF: {
-        SymTypeRef type = invalid_ref();
+        NollTypeRef type = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.if_statement.condition, &type, &literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (checker->typed && !ref_is(type, SYM_TYPE_BOOL)){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.if_statement.condition, scalar_ref(SYM_TYPE_BOOL), type);
+        if (checker->typed && !ref_is(type, NOLL_TYPE_BOOL)){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.if_statement.condition, scalar_ref(NOLL_TYPE_BOOL), type);
             return TYPECHECK_TYPE_MISMATCH;
         }
         status = check_stmt(checker, stmt->as.if_statement.then_branch);
@@ -1650,13 +1650,13 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         return TYPECHECK_OK;
     }
     case STMT_WHILE: {
-        SymTypeRef type = invalid_ref();
+        NollTypeRef type = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.while_statement.condition, &type, &literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (checker->typed && !ref_is(type, SYM_TYPE_BOOL)){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.while_statement.condition, scalar_ref(SYM_TYPE_BOOL), type);
+        if (checker->typed && !ref_is(type, NOLL_TYPE_BOOL)){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.while_statement.condition, scalar_ref(NOLL_TYPE_BOOL), type);
             return TYPECHECK_TYPE_MISMATCH;
         }
         checker->loop_depth++;
@@ -1671,11 +1671,11 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         if (stmt->as.for_statement.init)
             status = check_stmt(checker, stmt->as.for_statement.init);
         if (status == TYPECHECK_OK && stmt->as.for_statement.condition){
-            SymTypeRef type = invalid_ref();
+            NollTypeRef type = invalid_ref();
             int literal = 0;
             status = check_expr(checker, stmt->as.for_statement.condition, &type, &literal);
-            if (status == TYPECHECK_OK && checker->typed && !ref_is(type, SYM_TYPE_BOOL)){
-                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.for_statement.condition, scalar_ref(SYM_TYPE_BOOL), type);
+            if (status == TYPECHECK_OK && checker->typed && !ref_is(type, NOLL_TYPE_BOOL)){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.for_statement.condition, scalar_ref(NOLL_TYPE_BOOL), type);
                 status = TYPECHECK_TYPE_MISMATCH;
             }
         }
@@ -1701,15 +1701,15 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_INVALID_EXPRESSION;
         }
-        SymTypeRef declared = invalid_ref();
+        NollTypeRef declared = invalid_ref();
         if (!var_lookup(checker, stmt->as.assign.name, &declared)){
             diag_stmt(checker, TYPECHECK_UNDEFINED_VARIABLE, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_UNDEFINED_VARIABLE;
         }
-        if (declared.kind == SYM_TYPE_REF_ARRAY){
+        if (declared.kind == NOLL_TYPE_REF_ARRAY){
             return check_array_init_elements(checker, stmt->as.assign.value, declared);
         }
-        SymTypeRef type = invalid_ref();
+        NollTypeRef type = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.assign.value, &type, &literal);
         if (status != TYPECHECK_OK)
@@ -1725,19 +1725,19 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_INVALID_EXPRESSION;
         }
-        SymTypeRef base = invalid_ref();
+        NollTypeRef base = invalid_ref();
         int base_literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.assign_field.base, &base, &base_literal);
         if (status != TYPECHECK_OK)
             return status;
         int nominal_id = -1;
-        if (base.kind == SYM_TYPE_REF_NOMINAL)
+        if (base.kind == NOLL_TYPE_REF_NOMINAL)
             nominal_id = base.nominal_id;
-        else if (base.kind == SYM_TYPE_REF_POINTER && base.pointee_nominal >= 0){
+        else if (base.kind == NOLL_TYPE_REF_POINTER && base.pointee_nominal >= 0){
             nominal_id = base.pointee_nominal;
             if (base.pointee_const){
                 diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_field.base,
-                          sym_type_ref_pointer_nominal(nominal_id, 0), base);
+                          noll_type_ref_pointer_nominal(nominal_id, 0), base);
                 return TYPECHECK_TYPE_MISMATCH;
             }
         }
@@ -1746,14 +1746,14 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             return TYPECHECK_TYPE_MISMATCH;
         }
         {
-            const SymField *field = sym_types_field(nominal_id, stmt->as.assign_field.field, strlen(stmt->as.assign_field.field));
+            const NollField *field = noll_types_field(nominal_id, stmt->as.assign_field.field, strlen(stmt->as.assign_field.field));
             if (!field){
                 diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, stmt->as.assign_field.base, invalid_ref(), base);
                 return TYPECHECK_UNDEFINED_VARIABLE;
             }
-            if (field->type.kind == SYM_TYPE_REF_ARRAY && stmt->as.assign_field.value->kind == EXPR_ARRAY_INIT)
+            if (field->type.kind == NOLL_TYPE_REF_ARRAY && stmt->as.assign_field.value->kind == EXPR_ARRAY_INIT)
                 return check_array_init_elements(checker, stmt->as.assign_field.value, field->type);
-            SymTypeRef value_type = invalid_ref();
+            NollTypeRef value_type = invalid_ref();
             int value_literal = 0;
             status = check_expr(checker, stmt->as.assign_field.value, &value_type, &value_literal);
             if (status != TYPECHECK_OK)
@@ -1770,22 +1770,22 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_INVALID_EXPRESSION;
         }
-        SymTypeRef pointer = invalid_ref();
+        NollTypeRef pointer = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.assign_deref.pointer, &pointer, &literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (pointer.kind != SYM_TYPE_REF_POINTER){
+        if (pointer.kind != NOLL_TYPE_REF_POINTER){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_deref.pointer,
-                      pointer.kind == SYM_TYPE_REF_SCALAR ? sym_type_ref_pointer(pointer.scalar, 0) : invalid_ref(), pointer);
+                      pointer.kind == NOLL_TYPE_REF_SCALAR ? noll_type_ref_pointer(pointer.scalar, 0) : invalid_ref(), pointer);
             return TYPECHECK_TYPE_MISMATCH;
         }
         if (pointer.pointee_const){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_deref.pointer,
-                      sym_type_ref_pointer(pointer.scalar, 0), pointer);
+                      noll_type_ref_pointer(pointer.scalar, 0), pointer);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        SymTypeRef value_type = invalid_ref();
+        NollTypeRef value_type = invalid_ref();
         int value_literal = 0;
         status = check_expr(checker, stmt->as.assign_deref.value, &value_type, &value_literal);
         if (status != TYPECHECK_OK)
@@ -1803,30 +1803,30 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         }
         /* Reuse index checking by synthesizing the read type through
          * the same rules as EXPR_INDEX. */
-        SymTypeRef base = invalid_ref();
+        NollTypeRef base = invalid_ref();
         int base_literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.assign_index.base, &base, &base_literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (base.kind == SYM_TYPE_REF_POINTER && base.pointee_const){
+        if (base.kind == NOLL_TYPE_REF_POINTER && base.pointee_const){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_index.base,
-                      sym_type_ref_pointer(base.scalar, 0), base);
+                      noll_type_ref_pointer(base.scalar, 0), base);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        if (base.kind != SYM_TYPE_REF_ARRAY && base.kind != SYM_TYPE_REF_POINTER){
+        if (base.kind != NOLL_TYPE_REF_ARRAY && base.kind != NOLL_TYPE_REF_POINTER){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_index.base, invalid_ref(), base);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        SymTypeRef index = invalid_ref();
+        NollTypeRef index = invalid_ref();
         int index_literal = 0;
         status = check_expr(checker, stmt->as.assign_index.index, &index, &index_literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (!scalar_compatible(checker, SYM_TYPE_I64, index, index_literal)){
-            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_index.index, scalar_ref(SYM_TYPE_I64), index);
+        if (!scalar_compatible(checker, NOLL_TYPE_I64, index, index_literal)){
+            diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.assign_index.index, scalar_ref(NOLL_TYPE_I64), index);
             return TYPECHECK_TYPE_MISMATCH;
         }
-        SymTypeRef value_type = invalid_ref();
+        NollTypeRef value_type = invalid_ref();
         int value_literal = 0;
         status = check_expr(checker, stmt->as.assign_index.value, &value_type, &value_literal);
         if (status != TYPECHECK_OK)
@@ -1839,22 +1839,22 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
     }
     case STMT_RETURN: {
         if (!checker->in_function){
-            diag_stmt(checker, TYPECHECK_INVALID_RETURN, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+            diag_stmt(checker, TYPECHECK_INVALID_RETURN, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_INVALID_RETURN;
         }
         if (!stmt->as.return_statement.value){
-            if (!sym_type_ref_is_invalid(checker->current_return)){
-                diag_stmt(checker, TYPECHECK_TYPE_MISMATCH, stmt, checker->current_return, scalar_ref(SYM_TYPE_VOID));
+            if (!noll_type_ref_is_invalid(checker->current_return)){
+                diag_stmt(checker, TYPECHECK_TYPE_MISMATCH, stmt, checker->current_return, scalar_ref(NOLL_TYPE_VOID));
                 return TYPECHECK_TYPE_MISMATCH;
             }
             return TYPECHECK_OK;
         }
-        SymTypeRef type = invalid_ref();
+        NollTypeRef type = invalid_ref();
         int literal = 0;
         TypecheckStatus status = check_expr(checker, stmt->as.return_statement.value, &type, &literal);
         if (status != TYPECHECK_OK)
             return status;
-        if (!sym_type_ref_is_invalid(checker->current_return) &&
+        if (!noll_type_ref_is_invalid(checker->current_return) &&
             !compatible(checker, checker->current_return, type, literal)){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, stmt->as.return_statement.value, checker->current_return, type);
             return TYPECHECK_TYPE_MISMATCH;
@@ -1862,7 +1862,7 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         return TYPECHECK_OK;
     }
     }
-    diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(SYM_TYPE_INVALID), scalar_ref(SYM_TYPE_INVALID));
+    diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
     return TYPECHECK_INVALID_EXPRESSION;
 }
 TypecheckStatus typecheck_statement(const Stmt *statement, TypeDiagnostic *diagnostic){

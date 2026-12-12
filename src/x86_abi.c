@@ -431,8 +431,8 @@ static size_t preserved_from_mask(uint64_t mask, X86Reg *out_regs){
 }
 static int is_known_builtin(const char *name, size_t *expected_args){
     static const char *one_arg[] = {"sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "abs", "log", "log10", "log2", "exp", "floor", "ceil", "round"};
-    if (strncmp(name, "sym_", 4) == 0)
-        name += 4;
+    if (strncmp(name, "noll_", 5) == 0)
+        name += 5;
     if (strcmp(name, "print") == 0){
         *expected_args = 1;
         return 1;
@@ -489,7 +489,7 @@ static int is_preserved_reg(X86Reg reg, const X86Reg *preserved, size_t preserve
 }
 
 /* ---- System V aggregate passing (extern "C" calls only) ----
- * Eightbytes are classified by sym_types_classify at IR lowering and
+ * Eightbytes are classified by noll_types_classify at IR lowering and
  * carried on the call instruction (argument_sizes/argument_classes,
  * return_size/return_classes/return_memory). Register allocation
  * follows the ABI: an aggregate that does not fit entirely in the

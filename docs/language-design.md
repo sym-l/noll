@@ -2,9 +2,9 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# sym language design
+# NOLL language design
 
-This document defines what sym is, what programs mean, and how the
+This document defines what NOLL is, what programs mean, and how the
 compiler is organized. It describes the language in two layers that
 must not be confused. The first layer is implemented today and is
 what the test suite exercises: a statically checked subset with
@@ -18,20 +18,20 @@ claim about current behavior.
 
 ## Identity
 
-sym is a small, statically typed, ahead-of-time compiled language
+NOLL is a small, statically typed, ahead-of-time compiled language
 that generates native x86-64 machine code directly, through its own
 intermediate representations and its own ELF64 object writer. The
 system linker is used only to link objects; no external compiler
-ever sees sym source or sym intermediate code. The language is
+ever sees NOLL source or NOLL intermediate code. The language is
 procedural and imperative. It has no garbage collector, no hidden
-heap allocation, and no exception mechanism. A sym program's memory
+heap allocation, and no exception mechanism. A NOLL program's memory
 behavior is visible in its source: values live on the stack unless
 the program asks for heap storage through the allocation interface.
 
 The design philosophy is "small by design, native by nature". Every
 feature pays for its complexity with a concrete systems-programming
 use. The language is deliberately not a copy of C, Rust, Zig, or Go.
-Where sym borrows a familiar shape — `fn` declarations, `let`
+Where NOLL borrows a familiar shape — `fn` declarations, `let`
 bindings, brace-delimited blocks — the semantics are defined here,
 independently of any other language's accidental behavior.
 
@@ -42,12 +42,12 @@ representations contain no x86-64 concepts.
 
 ## Programs and compilation
 
-A sym source file contains declarations. A declaration is a
+A NOLL source file contains declarations. A declaration is a
 function definition, a struct or enum type definition, an `extern`
 declaration, or a module item in the eventual module system
 described in `docs/modules.md`. Compiling a program produces either
 an executable (with the system linker performing the final link
-against the sym runtime archive and libc) or a relocatable ELF64
+against the NOLL runtime archive and libc) or a relocatable ELF64
 object when `-c` is given. Separate compilation is a design goal:
 each translation unit is compiled independently against the
 declarations it imports, and linking resolves what remains.
@@ -105,7 +105,7 @@ not passed or returned by value yet. User-defined types are
 structs, enums, and unions with explicit layout rules, plus
 function types. Their
 representations are C-compatible when declared through the
-interoperability interface (see `docs/c-interop.md`); for sym-only
+interoperability interface (see `docs/c-interop.md`); for noll-only
 declarations the layout is fixed by `docs/memory-model.md` and is
 the same stable rule, so that a struct's layout never depends on
 who declared it. Aggregates are passed and returned according to
@@ -164,7 +164,7 @@ capture), and there is no `&` form for taking a function address —
 the name itself is the value. Calling through `null` is undefined
 behavior, exactly like dereferencing a null data pointer. At
 `extern "C"` boundaries the signature carries the C convention,
-and a scalar-signature sym function may be passed to C (the
+and a scalar-signature NOLL function may be passed to C (the
 conventions coincide for scalars); aggregate signatures must
 match their convention exactly.
 
@@ -213,7 +213,7 @@ program's meaning depends on which layer you read.
 
 ## Memory model
 
-sym has no garbage collector and performs no hidden allocation.
+NOLL has no garbage collector and performs no hidden allocation.
 Local variables and aggregates declared in a function live in that
 function's stack frame. Heap storage is obtained explicitly through
 the allocation interface of the standard library (a thin layer over
@@ -256,14 +256,14 @@ in the type-system document and pinned by differential tests.
 
 There is no exception mechanism and none is planned. Fallible
 operations return status values or sentinel results defined by the
-standard library, following the C tradition sym interoperates with.
+standard library, following the C tradition NOLL interoperates with.
 
 ## Standard library and runtime
 
-The runtime library is a small C archive (`runtime/sym_runtime.c`)
+The runtime library is a small C archive (`runtime/noll_runtime.c`)
 that provides the math wrappers, the `print`/`input` primitives,
 and eventually the allocation and I/O entry points the standard
-library is built on. The standard library proper is written in sym
+library is built on. The standard library proper is written in NOLL
 and organized into modules — `std.io`, `std.string`, `std.memory`,
 `std.file`, `std.fs`, `std.process`, `std.time`, `std.math`,
 `std.net` — built incrementally in that priority order. Console
@@ -284,17 +284,17 @@ is no namespace or visibility system in this increment — all
 top-level names share one scope, so library authors prefix their
 names (`arena_new`, `str_len`). The shipped standard library
 lives in `std/` (`std.memory` arena allocation, `std.string`
-byte-string helpers) and is written in sym itself, importing it
+byte-string helpers) and is written in NOLL itself, importing it
 is the intended way to reuse it. Separate compilation with
-`-c` produces objects that link with other sym objects and C
+`-c` produces objects that link with other NOLL objects and C
 objects through the system linker.
 
 ## Interoperability
 
 C interoperability is a first-class goal, specified in
-`docs/c-interop.md`. sym declares external functions with
+`docs/c-interop.md`. NOLL declares external functions with
 `extern "C" fn name(...) -> T;`, calls C functions through the
-System V classification it already implements, and exports sym
+System V classification it already implements, and exports NOLL
 functions with C-compatible names and layouts. Primitive types map
 to their C counterparts of the same size and signedness (`i32` is
 `int32_t`'s bit pattern, passed in a general-purpose register;
@@ -316,7 +316,7 @@ so that sequencing constraint is satisfied.
 
 ## What is not planned
 
-sym will not have classes, inheritance, interfaces, generics,
+NOLL will not have classes, inheritance, interfaces, generics,
 garbage collection, exceptions, operator overloading, or macros.
 Each of those buys abstraction at the price of the predictability
 the language exists to provide. If a future increment needs one of

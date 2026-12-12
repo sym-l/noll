@@ -13,7 +13,7 @@
 #include "mir_interpreter.h"
 #include "mir_lower.h"
 #include "parser.h"
-#include "sym_types.h"
+#include "noll_types.h"
 #include "tokenizer.h"
 #include "typecheck.h"
 static Stmt *parse_stmt(const char *source){
@@ -47,8 +47,8 @@ static void check_typecheck(const char *source, TypecheckStatus expected){
     if (status != expected){
         char exp_buf[64];
         char act_buf[64];
-        sym_type_ref_format(diag.expected, exp_buf, sizeof(exp_buf));
-        sym_type_ref_format(diag.actual, act_buf, sizeof(act_buf));
+        noll_type_ref_format(diag.expected, exp_buf, sizeof(exp_buf));
+        noll_type_ref_format(diag.actual, act_buf, sizeof(act_buf));
         fprintf(stderr, "TYPEFAIL %s got=%d exp=%d expected_type=%s actual_type=%s\n",
                 source, (int)status, (int)expected, exp_buf, act_buf);
     }
@@ -89,18 +89,18 @@ static void check_three(const char *source, double expected){
     stmt_free(stmt);
 }
 static void test_type_names(void){
-    assert(sym_type_from_name("i64", 3) == SYM_TYPE_I64);
-    assert(sym_type_from_name("f64", 3) == SYM_TYPE_F64);
-    assert(sym_type_from_name("u32", 3) == SYM_TYPE_U32);
-    assert(sym_type_from_name("nope", 4) == SYM_TYPE_INVALID);
-    assert(sym_type_is_integer(SYM_TYPE_U64));
-    assert(sym_type_is_signed(SYM_TYPE_I32));
-    assert(!sym_type_is_signed(SYM_TYPE_U32));
-    assert(sym_type_is_float(SYM_TYPE_F32));
-    assert(sym_type_size(SYM_TYPE_I64) == 8);
-    assert(sym_type_size(SYM_TYPE_I16) == 2);
-    assert(sym_type_lowering_supported(SYM_TYPE_I64));
-    assert(sym_type_lowering_supported(SYM_TYPE_I32));
+    assert(noll_type_from_name("i64", 3) == NOLL_TYPE_I64);
+    assert(noll_type_from_name("f64", 3) == NOLL_TYPE_F64);
+    assert(noll_type_from_name("u32", 3) == NOLL_TYPE_U32);
+    assert(noll_type_from_name("nope", 4) == NOLL_TYPE_INVALID);
+    assert(noll_type_is_integer(NOLL_TYPE_U64));
+    assert(noll_type_is_signed(NOLL_TYPE_I32));
+    assert(!noll_type_is_signed(NOLL_TYPE_U32));
+    assert(noll_type_is_float(NOLL_TYPE_F32));
+    assert(noll_type_size(NOLL_TYPE_I64) == 8);
+    assert(noll_type_size(NOLL_TYPE_I16) == 2);
+    assert(noll_type_lowering_supported(NOLL_TYPE_I64));
+    assert(noll_type_lowering_supported(NOLL_TYPE_I32));
 }
 static void test_typechecking(void){
     check_typecheck("{ let x: i64 = 5; x }", TYPECHECK_OK);

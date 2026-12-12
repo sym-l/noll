@@ -377,7 +377,7 @@ static Stmt *clone_stmt(const Stmt *stmt){
             free_parameters(parameters, done);
             return NULL;
         }
-        SymTypeRef *types = NULL;
+        NollTypeRef *types = NULL;
         if (count && stmt->as.function.parameter_types){
             types = malloc(count * sizeof(*types));
             if (!types){
@@ -1115,7 +1115,7 @@ int environment_entry_nominal(const Environment *env, const char *name){
     }
     return -1;
 }
-int environment_set_function_typed(Environment *env, const char *name, char *const *parameters, const SymTypeRef *parameter_types, size_t parameter_count, SymTypeRef return_type, const Stmt *body){
+int environment_set_function_typed(Environment *env, const char *name, char *const *parameters, const NollTypeRef *parameter_types, size_t parameter_count, NollTypeRef return_type, const Stmt *body){
     int ok = environment_set_function(env, name, parameters, parameter_count, body);
     if (!ok)
         return 0;
@@ -1209,7 +1209,7 @@ int environment_function_value(const Environment *env, const char *name, double 
     *value_out = function->is_extern ? -(double)(function->serial_id + 1) : (double)(function->serial_id + 1);
     return 1;
 }
-int environment_set_extern_function(Environment *env, const char *name, char *const *parameters, const SymTypeRef *parameter_types, size_t parameter_count, SymTypeRef return_type){
+int environment_set_extern_function(Environment *env, const char *name, char *const *parameters, const NollTypeRef *parameter_types, size_t parameter_count, NollTypeRef return_type){
     if (!env || !name || (parameter_count && !parameters))
         return 0;
     FunctionEntry function = {0};
@@ -1243,7 +1243,7 @@ int environment_set_extern_function(Environment *env, const char *name, char *co
                 function_entry_free(&function);
                 return 0;
             }
-            function.parameter_types[i] = parameter_types ? parameter_types[i] : sym_type_ref_scalar(SYM_TYPE_INVALID);
+            function.parameter_types[i] = parameter_types ? parameter_types[i] : noll_type_ref_scalar(NOLL_TYPE_INVALID);
         }
         function.parameter_count = parameter_count;
     }

@@ -294,11 +294,11 @@ static void test_fixed_closure_programs(unsigned int seed){
 }
 int main(void){
     unsigned int seed = 12345u;
-    const char *seed_env = getenv("SYM_DIFF_SEED");
+    const char *seed_env = getenv("NOLL_DIFF_SEED");
     if (seed_env && seed_env[0])
         seed = (unsigned int)strtoul(seed_env, NULL, 10);
     int count = 200;
-    const char *count_env = getenv("SYM_DIFF_COUNT");
+    const char *count_env = getenv("NOLL_DIFF_COUNT");
     if (count_env && count_env[0]){
         long parsed = strtol(count_env, NULL, 10);
         if (parsed > 0)

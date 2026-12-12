@@ -2,13 +2,13 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# sym and C interoperability
+# NOLL and C interoperability
 
-sym is compiled to native code that follows the System V AMD64
+NOLL is compiled to native code that follows the System V AMD64
 ABI for external calls, which is also the C ABI on the target
 platform. Interoperability is therefore not a translation layer:
-a sym function and a C function with corresponding signatures call
-each other directly, register for register, and a sym program
+a NOLL function and a C function with corresponding signatures call
+each other directly, register for register, and a NOLL program
 links against libc and any other C library with the ordinary
 system linker. This document defines the declaration syntax, the
 type mapping, and the limits of the supported surface. Scalars,
@@ -20,7 +20,7 @@ pointers are sequenced future work and are rejected today.
 
 An external function is declared, not defined:
 
-```sym
+```noll
 extern "C" fn puts(s: *const i8) -> i32;
 extern "C" fn strlen(s: *const i8) -> u64;
 extern "C" fn abs(n: i32) -> i32;
@@ -33,7 +33,7 @@ string is accepted. Calling an extern function is an ordinary,
 fully type-checked call; the symbol name is preserved exactly in
 the object file as an undefined symbol with a `PC32`/`PLT32`
 relocation, and the system linker resolves it. Declaring the same
-name twice, or defining a sym function with the same name as an
+name twice, or defining a NOLL function with the same name as an
 extern declaration, is a compile-time error. There is no implicit
 conversion between incompatible pointer types (the mutability
 rule of `docs/type-system.md` applies: `*T` may flow into
@@ -44,8 +44,8 @@ invents a hidden string representation for you.
 
 Internally, an extern call is distinguished from both kinds of
 internal call in every intermediate representation: function id
-`-2` (external by exact name) versus `-1` (a sym runtime builtin,
-linked as `sym_<name>`) versus non-negative ids (internal sym
+`-2` (external by exact name) versus `-1` (a NOLL runtime builtin,
+linked as `noll_<name>`) versus non-negative ids (internal NOLL
 functions, which additionally receive the R10 static link when
 they are nested — extern callees never do). The validators at
 each stage accept `-2` only with a present symbol name; arity and
@@ -55,15 +55,15 @@ which is the only stage that retains the signature.
 ## Supported types and their C representation
 
 The supported surface is the scalar types below plus pointers to
-them and `void` returns. Every integer type is stored in sym as a
+them and `void` returns. Every integer type is stored in NOLL as a
 sign- or zero-extended 64-bit value in a general-purpose register
 or word slot, truncated to its width at every definition that
 produces it (assignments, arithmetic results, calls, returns), so
 the low bits a C callee reads are always the correctly wrapped
 value, and values a C callee returns in the low bits of RAX are
-re-extended on the sym side before use.
+re-extended on the NOLL side before use.
 
-| sym type | C type | passed in | returned in | sym-side normalization |
+| NOLL type | C type | passed in | returned in | noll-side normalization |
 |---|---|---|---|---|
 | `i8`/`u8` | `signed char`/`unsigned char` | GP register, low byte | RAX low byte | sign/zero-extended from 8 bits on return |
 | `i16`/`u16` | `short`/`unsigned short` | GP register, low word | RAX low word | sign/zero-extended from 16 bits |
@@ -76,7 +76,7 @@ re-extended on the sym side before use.
 
 `f32` is not supported yet and is rejected with a diagnostic
 naming the type; the backend's float kind is binary64 throughout.
-A sym `bool` is a normalized 0/1 in a full register or word slot
+A NOLL `bool` is a normalized 0/1 in a full register or word slot
 internally, which is exactly the low byte a C `_Bool` parameter
 expects; in the other direction a C `_Bool` result is truncated
 to its low byte (any nonzero byte becomes `true`) before it is
@@ -96,8 +96,8 @@ callee, and the caller owns the stack argument area. Caller-saved
 registers are preserved around the call exactly when a value in
 them is live across it (computed per call site by liveness over
 the machine IR); callee-saved registers follow the ABI in both
-directions — a sym callee saves the ones it uses, and a C callee
-preserves the ones sym relies on.
+directions — a NOLL callee saves the ones it uses, and a C callee
+preserves the ones NOLL relies on.
 
 Variadic functions are not supported: there is no declaration
 syntax for them, the AL register is never set up, and calling one
@@ -125,7 +125,7 @@ rules for completeness. Bool fields stay word-sized (the known
 deviation from C `_Bool` layout), so a struct containing `bool`
 fields must not be passed to C yet.
 
-Internal sym-to-sym aggregate calls deliberately do not use this
+Internal noll-to-noll aggregate calls deliberately do not use this
 convention: aggregate parameters arrive as a pointer to a caller
 copy and aggregate results are written through a hidden result
 pointer, both lowered at the IR level. The C convention applies
@@ -144,11 +144,11 @@ addresses the callee actually reads.
 ## Linking
 
 An executable is produced by compiling the program, then invoking
-the system linker with the object file, the sym runtime archive,
+the system linker with the object file, the NOLL runtime archive,
 any user-supplied C objects or libraries, and libm:
 
 ```sh
-symc main.sym --extern-object libhelper.o --extern-lib libfoo.a -o app
+noll main.noll --extern-object libhelper.o --extern-lib libfoo.a -o app
 ```
 
 `--extern-object` and `--extern-lib` may be repeated and take
@@ -156,8 +156,8 @@ shell-safe paths (the driver validates them before building the
 link command). An undefined symbol at link time is reported by
 the system linker verbatim, naming the missing C function.
 Compiling with `-c` produces a relocatable object in which extern
-references remain undefined symbols and exported sym functions
-are global symbols, ready to link into a C program; a sym
+references remain undefined symbols and exported NOLL functions
+are global symbols, ready to link into a C program; a NOLL
 `fn main() -> i32` in such an object is exported under the name
 `main` and will collide with a C `main` if both are linked, which
 is the linker correctly telling you to pick one entry point.
@@ -167,25 +167,25 @@ is the linker correctly telling you to pick one entry point.
 A function-pointer type names its signature and convention:
 `fn(i64, i64) -> i64` internally, `extern "C" fn(i64, i64) -> i64`
 at the C boundary. Both directions are tested against real
-C-compiled objects (`tests/c_lib/sym_fp_lib.c`): sym passes its
+C-compiled objects (`tests/c_lib/noll_fp_lib.c`): NOLL passes its
 own functions to C callbacks, C returns function pointers that
-sym calls indirectly, and aggregates travel through callbacks
-under the classification rules above. Passing a sym function to
+NOLL calls indirectly, and aggregates travel through callbacks
+under the classification rules above. Passing a NOLL function to
 C requires a scalar-only signature (the conventions coincide
-there); an aggregate-signature sym function must not be handed
+there); an aggregate-signature NOLL function must not be handed
 to C, because C would classify the arguments by eightbytes while
-sym expects its internal pointer convention. The checker rejects
+NOLL expects its internal pointer convention. The checker rejects
 that conversion. Calling through a null function pointer is
 undefined behavior, as with data pointers. The `alloc`/`free`
-builtins are ordinary runtime calls (`sym_alloc`/`sym_free`
+builtins are ordinary runtime calls (`noll_alloc`/`noll_free`
 over `malloc`/`free`); a C allocation must be released with
 `free`, and memory from `alloc` may be handed to C freely.
 
 ## Strings and characters
 
-A sym string literal is a `*const char` pointing at
+A NOLL string literal is a `*const char` pointing at
 NUL-terminated bytes in `.rodata`, ready for ordinary C string
-functions. The test fixture (`tests/c_lib/sym_str_lib.c`)
+functions. The test fixture (`tests/c_lib/noll_str_lib.c`)
 exercises `puts`/`strlen`/`strcmp`-shaped calls through
 `extern "C"` declarations; the declarations are written by hand
 (no header parsing exists), and the checker trusts them as
@@ -199,14 +199,14 @@ literal internally; C callees observe the usual C view.
 
 The supported surface today is fixed-arity scalar, pointer, and
 aggregate functions in both directions, tested against real
-C-compiled libraries (`tests/c_lib/sym_test_lib.c` for scalars and
-`tests/c_lib/sym_agg_lib.c` for aggregates: one- and two-eightbyte
+C-compiled libraries (`tests/c_lib/noll_test_lib.c` for scalars and
+`tests/c_lib/noll_agg_lib.c` for aggregates: one- and two-eightbyte
 structs, mixed integer/float eightbytes, nested structs, arrays in
 structs, padding-heavy layouts, unions, register-exhaustion
 rollback for both register classes, MEMORY-class returns through
 the hidden pointer, and multiple aggregate arguments). Variadics
 (`printf` and friends) and thread-local or
-floating-point-environment details are out of scope. A sym program must not call a C function through a
+floating-point-environment details are out of scope. A NOLL program must not call a C function through a
 signature that lies about the argument types: the ABI will
 happily pass the wrong thing, and the fault will be the program's,
 at the instruction that reads it. The checker trusts the extern

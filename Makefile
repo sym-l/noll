@@ -6,11 +6,10 @@ all:
 
 install: all
 	mkdir -p $(PREFIX)/bin $(PREFIX)/lib
-	install -m 0755 build/sym $(PREFIX)/bin/sym
-	install -m 0755 build/symc $(PREFIX)/bin/symc
-	install -m 0644 build/libsymruntime.a $(PREFIX)/lib/libsymruntime.a
+	install -m 0755 build/noll $(PREFIX)/bin/noll
+	install -m 0644 build/libnollruntime.a $(PREFIX)/lib/libnollruntime.a
 
 uninstall:
-	rm -f $(PREFIX)/bin/sym $(PREFIX)/bin/symc $(PREFIX)/lib/libsymruntime.a
+	rm -f $(PREFIX)/bin/noll $(PREFIX)/lib/libnollruntime.a
 
 .PHONY: all install uninstall

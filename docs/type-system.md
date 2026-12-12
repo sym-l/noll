@@ -2,7 +2,7 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# sym type system
+# NOLL type system
 
 This document defines the static type system: the built-in types,
 the typing rules the checker enforces, and the runtime arithmetic
@@ -10,7 +10,7 @@ semantics that both the interpreters and the native backend
 implement. It describes the target rules and, where the current
 increment is narrower, says exactly where the boundary is. The
 checker is `src/typecheck.c`; the type definitions are in
-`include/sym_types.h`.
+`include/noll_types.h`.
 
 ## Built-in types
 
@@ -22,7 +22,7 @@ size equals its width in bytes (with `bool` and `char` occupying one
 byte), and its alignment equals its size. `void` has size zero and
 appears only as a return type. These are C-compatible shapes:
 `i32` has the size and register classification of a C `int32_t`,
-which is what lets a sym function and a C function call each other
+which is what lets a NOLL function and a C function call each other
 through the System V AMD64 ABI without conversion shims.
 
 In the current increment `i64`, `f64`, and `bool` annotations are
@@ -53,7 +53,7 @@ initializer, with one deliberate legacy rule: an unannotated
 declaration in a legacy (unannotated) context has type `f64`,
 because that is what the original language evaluated to. Inference
 is therefore local and predictable — it never looks past the
-initializer — and once sym programs are written in the annotated
+initializer — and once NOLL programs are written in the annotated
 style, inference is simply "the type of the initializer expression"
 with the literal rules below.
 
@@ -269,7 +269,7 @@ registers run out and MEMORY-class results returned through a
 hidden pointer. Recursive aggregates by value are rejected
 (the layout computation detects the cycle); recursion through
 pointers is fine. A struct or union containing `bool` fields
-cannot be passed to C yet: bool fields are word-sized in sym
+cannot be passed to C yet: bool fields are word-sized in NOLL
 but one byte in C, which would shift every following field.
 
 ## Function pointers
@@ -338,7 +338,7 @@ words, stride 8), while values reached through a `*char` or
 the two views of the same storage (indexing a `char` array
 through a `*char` pointer past the first element) is therefore
 not meaningful and is documented as unsupported; the layouts
-differ only inside sym-owned storage, never for bytes that come
+differ only inside noll-owned storage, never for bytes that come
 from or go to C strings, which are always byte-packed. Struct
 fields of type `char` are one byte at their C-layout offset.
 

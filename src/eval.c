@@ -108,17 +108,17 @@ int eval_is_builtin_function(const char *name){
 static EvalStatus eval_node(const Expr *expr, const Environment *env, double *result, unsigned depth);
 static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double *result, unsigned depth);
 
-static int ref_is_scalar(SymTypeRef ref, SymType type){
-    return ref.kind == SYM_TYPE_REF_SCALAR && ref.scalar == type;
+static int ref_is_scalar(NollTypeRef ref, NollType type){
+    return ref.kind == NOLL_TYPE_REF_SCALAR && ref.scalar == type;
 }
-static int scalar_kind_of(SymType type){
-    if (type == SYM_TYPE_CHAR || type == SYM_TYPE_I8)
+static int scalar_kind_of(NollType type){
+    if (type == NOLL_TYPE_CHAR || type == NOLL_TYPE_I8)
         return 3;
-    if (type == SYM_TYPE_U8)
+    if (type == NOLL_TYPE_U8)
         return 4;
-    if (type == SYM_TYPE_I64 || type == SYM_TYPE_I32)
+    if (type == NOLL_TYPE_I64 || type == NOLL_TYPE_I32)
         return 1;
-    if (type == SYM_TYPE_BOOL)
+    if (type == NOLL_TYPE_BOOL)
         return 2;
     return 0;
 }
@@ -159,7 +159,7 @@ static int expr_is_typed_int(const Expr *expr, const Environment *env){
         if (strcmp(expr->as.call.name, "to_i64") == 0)
             return 1;
         const FunctionEntry *function = environment_get_function(env, expr->as.call.name);
-        return function && ref_is_scalar(function->return_type, SYM_TYPE_I64);
+        return function && ref_is_scalar(function->return_type, NOLL_TYPE_I64);
     }
     default:
         return 0;
@@ -174,7 +174,7 @@ static int int_mode_for_binary(const Expr *expr, const Environment *env){
     int right_ok = right_typed || expr_is_int_literal_like(expr->as.binary.right);
     return left_ok && right_ok;
 }
-static int ref_category_kind(SymTypeRef ref);
+static int ref_category_kind(NollTypeRef ref);
 static int expr_nominal_type(const Expr *expr, const Environment *env, int *nominal_out);
 static EvalStatus eval_object_address(const Expr *expr, Environment *env, size_t *address_out, unsigned depth);
 static int expr_pointee_kind(const Expr *expr, const Environment *env, int *kind_out){
@@ -197,7 +197,7 @@ static int expr_pointee_kind(const Expr *expr, const Environment *env, int *kind
     }
     case EXPR_CALL: {
         const FunctionEntry *function = environment_get_function(env, expr->as.call.name);
-        if (function && function->return_type.kind == SYM_TYPE_REF_POINTER){
+        if (function && function->return_type.kind == NOLL_TYPE_REF_POINTER){
             *kind_out = scalar_kind_of(function->return_type.scalar);
             return 1;
         }
@@ -240,19 +240,19 @@ static int expr_element_kind(const Expr *expr, const Environment *env, int *kind
         int nominal_id = -1;
         if (!expr_nominal_type(expr->as.field.base, env, &nominal_id))
             return 0;
-        const SymField *field = sym_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
+        const NollField *field = noll_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
         if (!field)
             return 0;
-        if (field->type.kind == SYM_TYPE_REF_ARRAY){
+        if (field->type.kind == NOLL_TYPE_REF_ARRAY){
             *kind_out = ref_category_kind(field->type.elem_nominal >= 0
-                ? sym_type_ref_nominal(field->type.elem_nominal)
-                : sym_type_ref_scalar(field->type.scalar));
+                ? noll_type_ref_nominal(field->type.elem_nominal)
+                : noll_type_ref_scalar(field->type.scalar));
             return 1;
         }
-        if (field->type.kind == SYM_TYPE_REF_POINTER){
+        if (field->type.kind == NOLL_TYPE_REF_POINTER){
             *kind_out = ref_category_kind(field->type.pointee_nominal >= 0
-                ? sym_type_ref_nominal(field->type.pointee_nominal)
-                : sym_type_ref_scalar(field->type.scalar));
+                ? noll_type_ref_nominal(field->type.pointee_nominal)
+                : noll_type_ref_scalar(field->type.scalar));
             return 1;
         }
         return 0;
@@ -342,9 +342,9 @@ static EvalStatus eval_index_address(const Expr *expr, Environment *env, size_t 
         int field_nominal = -1;
         int field_is_pointer = 0;
         if (expr_nominal_type(expr->as.index.base->as.field.base, env, &field_nominal)){
-            const SymField *fld = sym_types_field(field_nominal, expr->as.index.base->as.field.field,
+            const NollField *fld = noll_types_field(field_nominal, expr->as.index.base->as.field.field,
                 strlen(expr->as.index.base->as.field.field));
-            field_is_pointer = fld && fld->type.kind == SYM_TYPE_REF_POINTER;
+            field_is_pointer = fld && fld->type.kind == NOLL_TYPE_REF_POINTER;
         }
         if (!field_is_pointer){
             status = eval_object_address(expr->as.index.base, env, &base_address, depth + 1);
@@ -372,11 +372,11 @@ static EvalStatus eval_index_address(const Expr *expr, Environment *env, size_t 
     return EVAL_OK;
 }
 static EvalStatus eval_index_address(const Expr *expr, Environment *env, size_t *address_out, int *kind_out, unsigned depth);
-static int ref_category_kind(SymTypeRef ref){
-    if (ref.kind == SYM_TYPE_REF_SCALAR)
+static int ref_category_kind(NollTypeRef ref){
+    if (ref.kind == NOLL_TYPE_REF_SCALAR)
         return scalar_kind_of(ref.scalar);
-    if (ref.kind == SYM_TYPE_REF_NOMINAL){
-        const SymNominal *entry = sym_types_nominal(ref.nominal_id);
+    if (ref.kind == NOLL_TYPE_REF_NOMINAL){
+        const NollNominal *entry = noll_types_nominal(ref.nominal_id);
         if (entry && entry->is_enum)
             return scalar_kind_of(entry->underlying);
         return 1;
@@ -405,14 +405,14 @@ static int expr_nominal_type(const Expr *expr, const Environment *env, int *nomi
         /* If base was a pointer, nominal is the pointee; if a struct
          * value, nominal is its type. Either way the field lookup is
          * on that nominal. */
-        const SymField *field = sym_types_field(base_nominal, expr->as.field.field, strlen(expr->as.field.field));
+        const NollField *field = noll_types_field(base_nominal, expr->as.field.field, strlen(expr->as.field.field));
         if (!field)
             return 0;
-        if (field->type.kind == SYM_TYPE_REF_NOMINAL){
+        if (field->type.kind == NOLL_TYPE_REF_NOMINAL){
             *nominal_out = field->type.nominal_id;
             return 1;
         }
-        if (field->type.kind == SYM_TYPE_REF_POINTER && field->type.pointee_nominal >= 0){
+        if (field->type.kind == NOLL_TYPE_REF_POINTER && field->type.pointee_nominal >= 0){
             *nominal_out = field->type.pointee_nominal;
             return 1;
         }
@@ -422,7 +422,7 @@ static int expr_nominal_type(const Expr *expr, const Environment *env, int *nomi
         int base_nominal = -1;
         if (expr->as.index.base->kind == EXPR_SYMBOL){
             int nominal = environment_entry_nominal(env, expr->as.index.base->as.symbol.name);
-            const SymNominal *entry = nominal >= 0 ? sym_types_nominal(nominal) : NULL;
+            const NollNominal *entry = nominal >= 0 ? noll_types_nominal(nominal) : NULL;
             if (entry && !entry->is_enum)
                 return 0;
             /* Array of nominal elements: entry nominal is the array
@@ -447,8 +447,8 @@ static int expr_nominal_type(const Expr *expr, const Environment *env, int *nomi
 }
 static EvalStatus eval_object_address(const Expr *expr, Environment *env, size_t *address_out, unsigned depth);
 static EvalStatus eval_struct_init_into(Environment *env, size_t address, int nominal_id, const Expr *init, unsigned depth){
-    const SymNominal *entry = sym_types_nominal(nominal_id);
-    if (!entry || (entry->is_enum && !sym_types_enum_tagged(nominal_id)))
+    const NollNominal *entry = noll_types_nominal(nominal_id);
+    if (!entry || (entry->is_enum && !noll_types_enum_tagged(nominal_id)))
         return EVAL_INVALID_EXPRESSION;
     if (init->kind == EXPR_SYMBOL){
         int kind = 0;
@@ -466,9 +466,9 @@ static EvalStatus eval_struct_init_into(Environment *env, size_t address, int no
         memcpy(env->memory->bytes + address, env->memory->bytes + source_address, entry->size);
         return EVAL_OK;
     }
-    if (!sym_types_layout(nominal_id))
+    if (!noll_types_layout(nominal_id))
         return EVAL_INVALID_EXPRESSION;
-    entry = sym_types_nominal(nominal_id);
+    entry = noll_types_nominal(nominal_id);
     if (init->kind != EXPR_STRUCT_INIT){
         double address_value = 0.0;
         EvalStatus status = eval_node(init, env, &address_value, depth + 1);
@@ -482,15 +482,15 @@ static EvalStatus eval_struct_init_into(Environment *env, size_t address, int no
     }
     for (size_t i = 0; i < init->as.struct_init.field_count; i++){
         const char *fname = init->as.struct_init.field_names[i];
-        const SymField *field = sym_types_field(nominal_id, fname, strlen(fname));
+        const NollField *field = noll_types_field(nominal_id, fname, strlen(fname));
         if (!field)
             return EVAL_INVALID_EXPRESSION;
         size_t field_address = address + field->offset;
         const Expr *value_expr = init->as.struct_init.values[i];
-        if (field->type.kind == SYM_TYPE_REF_ARRAY && value_expr->kind == EXPR_ARRAY_INIT){
+        if (field->type.kind == NOLL_TYPE_REF_ARRAY && value_expr->kind == EXPR_ARRAY_INIT){
             int elem_kind = ref_category_kind(field->type.elem_nominal >= 0
-                ? sym_type_ref_nominal(field->type.elem_nominal)
-                : sym_type_ref_scalar(field->type.scalar));
+                ? noll_type_ref_nominal(field->type.elem_nominal)
+                : noll_type_ref_scalar(field->type.scalar));
             for (size_t e = 0; e < value_expr->as.array_init.element_count; e++){
                 double element = 0.0;
                 EvalStatus status = eval_node(value_expr->as.array_init.elements[e], env, &element, depth + 1);
@@ -502,7 +502,7 @@ static EvalStatus eval_struct_init_into(Environment *env, size_t address, int no
             }
             continue;
         }
-        if (field->type.kind == SYM_TYPE_REF_NOMINAL && (!sym_types_nominal(field->type.nominal_id)->is_enum || sym_types_enum_tagged(field->type.nominal_id))){
+        if (field->type.kind == NOLL_TYPE_REF_NOMINAL && (!noll_types_nominal(field->type.nominal_id)->is_enum || noll_types_enum_tagged(field->type.nominal_id))){
             EvalStatus status = eval_struct_init_into(env, field_address, field->type.nominal_id, value_expr, depth + 1);
             if (status != EVAL_OK)
                 return status;
@@ -565,8 +565,8 @@ static EvalStatus eval_object_address(const Expr *expr, Environment *env, size_t
             if (base->kind == EXPR_FIELD){
                 int parent_nominal = -1;
                 if (expr_nominal_type(base->as.field.base, env, &parent_nominal)){
-                    const SymField *parent_field = sym_types_field(parent_nominal, base->as.field.field, strlen(base->as.field.field));
-                    if (parent_field && parent_field->type.kind == SYM_TYPE_REF_POINTER){
+                    const NollField *parent_field = noll_types_field(parent_nominal, base->as.field.field, strlen(base->as.field.field));
+                    if (parent_field && parent_field->type.kind == NOLL_TYPE_REF_POINTER){
                         int64_t pointer_value = 0;
                         if (!environment_mem_read(env, base_address, &pointer_value, sizeof(pointer_value)))
                             return EVAL_INVALID_EXPRESSION;
@@ -582,7 +582,7 @@ static EvalStatus eval_object_address(const Expr *expr, Environment *env, size_t
             if (nominal_id < 0 && !expr_nominal_type(base, env, &nominal_id))
                 return EVAL_INVALID_EXPRESSION;
         }
-        const SymField *field = sym_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
+        const NollField *field = noll_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
         if (!field)
             return EVAL_INVALID_EXPRESSION;
         *address_out = base_address + field->offset;
@@ -723,17 +723,17 @@ static EvalStatus eval_call(const Expr *expr, const Environment *env, double *re
     Environment local;
     environment_init_scope(&local, function->closure);
     for (size_t i = 0; i < count; i++){
-        SymTypeRef param_ref = function->parameter_types ? function->parameter_types[i] : sym_type_ref_scalar(SYM_TYPE_INVALID);
-        int param_is_agg = param_ref.kind == SYM_TYPE_REF_ARRAY ||
-            (param_ref.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(param_ref.nominal_id) &&
-             (!sym_types_nominal(param_ref.nominal_id)->is_enum || sym_types_enum_tagged(param_ref.nominal_id)));
+        NollTypeRef param_ref = function->parameter_types ? function->parameter_types[i] : noll_type_ref_scalar(NOLL_TYPE_INVALID);
+        int param_is_agg = param_ref.kind == NOLL_TYPE_REF_ARRAY ||
+            (param_ref.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(param_ref.nominal_id) &&
+             (!noll_types_nominal(param_ref.nominal_id)->is_enum || noll_types_enum_tagged(param_ref.nominal_id)));
         if (param_is_agg){
             const Expr *arg_expr = expr->as.call.arguments[i];
             size_t source_address = 0;
             EvalStatus status;
             if (arg_expr->kind == EXPR_ARRAY_INIT){
                 size_t psize = 0, palign = 0;
-                if (!sym_type_ref_size_align(param_ref, &psize, &palign)){
+                if (!noll_type_ref_size_align(param_ref, &psize, &palign)){
                     environment_free(&local);
                     return EVAL_INVALID_EXPRESSION;
                 }
@@ -745,17 +745,17 @@ static EvalStatus eval_call(const Expr *expr, const Environment *env, double *re
                     return EVAL_OUT_OF_MEMORY;
                 }
                 memset(env->memory->bytes + source_address, 0, alloc_size);
-                SymTypeRef elem_ref = param_ref.elem_nominal >= 0
-                    ? sym_type_ref_nominal(param_ref.elem_nominal)
-                    : sym_type_ref_scalar(param_ref.scalar);
+                NollTypeRef elem_ref = param_ref.elem_nominal >= 0
+                    ? noll_type_ref_nominal(param_ref.elem_nominal)
+                    : noll_type_ref_scalar(param_ref.scalar);
                 int elem_kind = ref_category_kind(elem_ref);
                 size_t elem_size = 0, elem_align = 0;
-                sym_type_ref_size_align(elem_ref, &elem_size, &elem_align);
+                noll_type_ref_size_align(elem_ref, &elem_size, &elem_align);
                 size_t stride = elem_size ? ((elem_size + 7) & ~(size_t)7) : 8;
                 if (param_ref.elem_nominal < 0) stride = 8;
                 for (size_t e = 0; e < arg_expr->as.array_init.element_count; e++){
                     const Expr *elem_expr = arg_expr->as.array_init.elements[e];
-                    if (elem_ref.kind == SYM_TYPE_REF_NOMINAL && !sym_types_nominal(elem_ref.nominal_id)->is_enum){
+                    if (elem_ref.kind == NOLL_TYPE_REF_NOMINAL && !noll_types_nominal(elem_ref.nominal_id)->is_enum){
                         status = eval_struct_init_into((Environment *)env, source_address + e * stride, elem_ref.nominal_id, elem_expr, depth + 1);
                     } else {
                         double element = 0.0;
@@ -781,21 +781,21 @@ static EvalStatus eval_call(const Expr *expr, const Environment *env, double *re
                 return status != EVAL_OK ? status : EVAL_INVALID_EXPRESSION;
             }
             size_t param_size = 0, param_align = 0;
-            if (!sym_type_ref_size_align(param_ref, &param_size, &param_align) ||
+            if (!noll_type_ref_size_align(param_ref, &param_size, &param_align) ||
                 source_address + param_size > env->memory->used){
                 environment_free(&local);
                 return EVAL_INVALID_EXPRESSION;
             }
             size_t dst_address = 0;
             int stored;
-            if (param_ref.kind == SYM_TYPE_REF_NOMINAL){
+            if (param_ref.kind == NOLL_TYPE_REF_NOMINAL){
                 size_t units = (param_size + 7) / 8;
                 if (!units) units = 1;
                 stored = environment_set_object(&local, function->parameters[i], param_ref.nominal_id, units);
             } else {
-                SymTypeRef elem_ref = param_ref.elem_nominal >= 0
-                    ? sym_type_ref_nominal(param_ref.elem_nominal)
-                    : sym_type_ref_scalar(param_ref.scalar);
+                NollTypeRef elem_ref = param_ref.elem_nominal >= 0
+                    ? noll_type_ref_nominal(param_ref.elem_nominal)
+                    : noll_type_ref_scalar(param_ref.scalar);
                 stored = environment_set_array(&local, function->parameters[i], ref_category_kind(elem_ref), param_ref.array_length);
             }
             if (!stored){
@@ -816,13 +816,13 @@ static EvalStatus eval_call(const Expr *expr, const Environment *env, double *re
             return status;
         }
         int stored;
-        if (param_ref.kind == SYM_TYPE_REF_POINTER)
+        if (param_ref.kind == NOLL_TYPE_REF_POINTER)
             stored = environment_set_ptr(&local, function->parameters[i], (size_t)(int64_t)argument, scalar_kind_of(param_ref.scalar));
-        else if (ref_is_scalar(param_ref, SYM_TYPE_BOOL))
+        else if (ref_is_scalar(param_ref, NOLL_TYPE_BOOL))
             stored = environment_set_bool(&local, function->parameters[i], argument != 0.0);
-        else if (ref_is_scalar(param_ref, SYM_TYPE_CHAR))
+        else if (ref_is_scalar(param_ref, NOLL_TYPE_CHAR))
             stored = environment_set_int(&local, function->parameters[i], (int64_t)trunc_to_width(argument, 8, 0));
-        else if (ref_is_scalar(param_ref, SYM_TYPE_I64) || ref_is_scalar(param_ref, SYM_TYPE_I32))
+        else if (ref_is_scalar(param_ref, NOLL_TYPE_I64) || ref_is_scalar(param_ref, NOLL_TYPE_I32))
             stored = environment_set_int(&local, function->parameters[i], (int64_t)argument);
         else
             stored = environment_set(&local, function->parameters[i], argument);
@@ -832,17 +832,17 @@ static EvalStatus eval_call(const Expr *expr, const Environment *env, double *re
         }
     }
     int saved_try_nominal = eval_try_return_nominal;
-    eval_try_return_nominal = function->return_type.kind == SYM_TYPE_REF_NOMINAL
+    eval_try_return_nominal = function->return_type.kind == NOLL_TYPE_REF_NOMINAL
         ? function->return_type.nominal_id : -1;
     EvalStatus status = eval_statement_node(function->body, &local, result, depth);
     eval_try_return_nominal = saved_try_nominal;
     environment_free(&local);
     if (status == EVAL_RETURN){
-        if (ref_is_scalar(function->return_type, SYM_TYPE_CHAR))
+        if (ref_is_scalar(function->return_type, NOLL_TYPE_CHAR))
             *result = trunc_to_width(*result, 8, 0);
-        else if (ref_is_scalar(function->return_type, SYM_TYPE_I64) || ref_is_scalar(function->return_type, SYM_TYPE_I32))
+        else if (ref_is_scalar(function->return_type, NOLL_TYPE_I64) || ref_is_scalar(function->return_type, NOLL_TYPE_I32))
             *result = (double)(int64_t)*result;
-        else if (ref_is_scalar(function->return_type, SYM_TYPE_BOOL))
+        else if (ref_is_scalar(function->return_type, NOLL_TYPE_BOOL))
             *result = *result != 0.0 ? 1.0 : 0.0;
         return EVAL_OK;
     }
@@ -889,22 +889,22 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
     case EXPR_ARRAY_INIT:
         return EVAL_INVALID_EXPRESSION;
     case EXPR_VARIANT_CTOR: {
-        const SymNominal *entry = sym_types_nominal(expr->as.variant_ctor.nominal_id);
+        const NollNominal *entry = noll_types_nominal(expr->as.variant_ctor.nominal_id);
         if (!entry || !entry->is_enum)
             return EVAL_INVALID_EXPRESSION;
-        const SymField *variant = sym_types_field(expr->as.variant_ctor.nominal_id,
+        const NollField *variant = noll_types_field(expr->as.variant_ctor.nominal_id,
             expr->as.variant_ctor.variant, strlen(expr->as.variant_ctor.variant));
         if (!variant)
             return EVAL_INVALID_EXPRESSION;
-        if (!sym_types_enum_tagged(expr->as.variant_ctor.nominal_id)){
+        if (!noll_types_enum_tagged(expr->as.variant_ctor.nominal_id)){
             if (variant->payload_count || expr->as.variant_ctor.argument_count)
                 return EVAL_INVALID_EXPRESSION;
             *result = (double)variant->discriminant;
             return EVAL_OK;
         }
-        if (!sym_types_layout(expr->as.variant_ctor.nominal_id))
+        if (!noll_types_layout(expr->as.variant_ctor.nominal_id))
             return EVAL_INVALID_EXPRESSION;
-        entry = sym_types_nominal(expr->as.variant_ctor.nominal_id);
+        entry = noll_types_nominal(expr->as.variant_ctor.nominal_id);
         size_t units = (entry->size + 7) / 8;
         if (!units)
             units = 1;
@@ -919,13 +919,13 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         }
         size_t variant_index = (size_t)(variant - entry->fields);
         for (size_t i = 0; i < variant->payload_count; i++){
-            SymTypeRef payload = variant->payload_types[i];
+            NollTypeRef payload = variant->payload_types[i];
             size_t poff = 0;
-            if (!sym_types_enum_payload_offset(expr->as.variant_ctor.nominal_id, variant_index, i, &poff))
+            if (!noll_types_enum_payload_offset(expr->as.variant_ctor.nominal_id, variant_index, i, &poff))
                 return EVAL_INVALID_EXPRESSION;
             const Expr *arg_expr = expr->as.variant_ctor.arguments[i];
-            int payload_is_agg = payload.kind == SYM_TYPE_REF_ARRAY ||
-                (payload.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(payload.nominal_id) && !sym_types_nominal(payload.nominal_id)->is_enum);
+            int payload_is_agg = payload.kind == NOLL_TYPE_REF_ARRAY ||
+                (payload.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(payload.nominal_id) && !noll_types_nominal(payload.nominal_id)->is_enum);
             if (payload_is_agg){
                 size_t src_address = 0;
                 EvalStatus status;
@@ -940,7 +940,7 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
                 if (status != EVAL_OK || !src_address)
                     return status != EVAL_OK ? status : EVAL_INVALID_EXPRESSION;
                 size_t payload_size = 0, payload_align = 0;
-                if (!sym_type_ref_size_align(payload, &payload_size, &payload_align) ||
+                if (!noll_type_ref_size_align(payload, &payload_size, &payload_align) ||
                     src_address + payload_size > env->memory->used ||
                     address + poff + payload_size > env->memory->used)
                     return EVAL_INVALID_EXPRESSION;
@@ -965,16 +965,16 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
             nominal_id = operand->as.variant_ctor.nominal_id;
         else if (operand->kind == EXPR_CALL){
             const FunctionEntry *callee = environment_get_function(env, operand->as.call.name);
-            if (callee && callee->return_type.kind == SYM_TYPE_REF_NOMINAL)
+            if (callee && callee->return_type.kind == NOLL_TYPE_REF_NOMINAL)
                 nominal_id = callee->return_type.nominal_id;
         }
         if (nominal_id < 0)
             expr_nominal_type(operand, env, &nominal_id);
-        const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
-        if (!entry || !entry->is_enum || !sym_types_enum_tagged(nominal_id))
+        const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
+        if (!entry || !entry->is_enum || !noll_types_enum_tagged(nominal_id))
             return EVAL_INVALID_EXPRESSION;
-        const SymField *ok_variant = sym_types_field(nominal_id, "Ok", 2);
-        const SymField *err_variant = sym_types_field(nominal_id, "Err", 3);
+        const NollField *ok_variant = noll_types_field(nominal_id, "Ok", 2);
+        const NollField *err_variant = noll_types_field(nominal_id, "Err", 3);
         if (!ok_variant || !err_variant || ok_variant->payload_count != 1 || err_variant->payload_count != 1 ||
             eval_try_return_nominal < 0)
             return EVAL_INVALID_EXPRESSION;
@@ -1004,15 +1004,15 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         size_t err_index = (size_t)(err_variant - entry->fields);
         if (disc == ok_variant->discriminant){
             size_t poff = 0;
-            if (!sym_types_enum_payload_offset(nominal_id, ok_index, 0, &poff))
+            if (!noll_types_enum_payload_offset(nominal_id, ok_index, 0, &poff))
                 return EVAL_INVALID_EXPRESSION;
-            SymTypeRef payload = ok_variant->payload_types[0];
-            int payload_is_agg = payload.kind == SYM_TYPE_REF_ARRAY ||
-                (payload.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(payload.nominal_id) &&
-                 (!sym_types_nominal(payload.nominal_id)->is_enum || sym_types_enum_tagged(payload.nominal_id)));
+            NollTypeRef payload = ok_variant->payload_types[0];
+            int payload_is_agg = payload.kind == NOLL_TYPE_REF_ARRAY ||
+                (payload.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(payload.nominal_id) &&
+                 (!noll_types_nominal(payload.nominal_id)->is_enum || noll_types_enum_tagged(payload.nominal_id)));
             if (payload_is_agg){
                 size_t psize = 0, palign = 0;
-                if (!sym_type_ref_size_align(payload, &psize, &palign))
+                if (!noll_type_ref_size_align(payload, &psize, &palign))
                     return EVAL_INVALID_EXPRESSION;
                 size_t units = (psize + 7) / 8;
                 if (!units) units = 1;
@@ -1031,13 +1031,13 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         if (disc != err_variant->discriminant)
             return EVAL_INVALID_EXPRESSION;
         {
-            const SymNominal *return_entry = sym_types_nominal(eval_try_return_nominal);
-            const SymField *return_err = return_entry
-                ? sym_types_field(eval_try_return_nominal, "Err", 3) : NULL;
+            const NollNominal *return_entry = noll_types_nominal(eval_try_return_nominal);
+            const NollField *return_err = return_entry
+                ? noll_types_field(eval_try_return_nominal, "Err", 3) : NULL;
             if (!return_entry || !return_err || return_err->payload_count != 1 ||
-                !sym_types_layout(eval_try_return_nominal))
+                !noll_types_layout(eval_try_return_nominal))
                 return EVAL_INVALID_EXPRESSION;
-            return_entry = sym_types_nominal(eval_try_return_nominal);
+            return_entry = noll_types_nominal(eval_try_return_nominal);
             size_t units = (return_entry->size + 7) / 8;
             if (!units)
                 units = 1;
@@ -1050,17 +1050,17 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
                 return EVAL_INVALID_EXPRESSION;
             size_t src_off = 0;
             size_t dst_off = 0;
-            if (!sym_types_enum_payload_offset(nominal_id, err_index, 0, &src_off) ||
-                !sym_types_enum_payload_offset(eval_try_return_nominal, (size_t)(return_err - return_entry->fields), 0, &dst_off))
+            if (!noll_types_enum_payload_offset(nominal_id, err_index, 0, &src_off) ||
+                !noll_types_enum_payload_offset(eval_try_return_nominal, (size_t)(return_err - return_entry->fields), 0, &dst_off))
                 return EVAL_INVALID_EXPRESSION;
-            SymTypeRef src_payload = err_variant->payload_types[0];
-            SymTypeRef dst_payload = return_err->payload_types[0];
-            int src_is_agg = src_payload.kind == SYM_TYPE_REF_ARRAY ||
-                (src_payload.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(src_payload.nominal_id) &&
-                 (!sym_types_nominal(src_payload.nominal_id)->is_enum || sym_types_enum_tagged(src_payload.nominal_id)));
+            NollTypeRef src_payload = err_variant->payload_types[0];
+            NollTypeRef dst_payload = return_err->payload_types[0];
+            int src_is_agg = src_payload.kind == NOLL_TYPE_REF_ARRAY ||
+                (src_payload.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(src_payload.nominal_id) &&
+                 (!noll_types_nominal(src_payload.nominal_id)->is_enum || noll_types_enum_tagged(src_payload.nominal_id)));
             if (src_is_agg){
                 size_t psize = 0, palign = 0;
-                if (!sym_type_ref_size_align(src_payload, &psize, &palign) ||
+                if (!noll_type_ref_size_align(src_payload, &psize, &palign) ||
                     base_address + src_off + psize > env->memory->used)
                     return EVAL_INVALID_EXPRESSION;
                 memcpy(env->memory->bytes + address + dst_off, env->memory->bytes + base_address + src_off, psize);
@@ -1093,10 +1093,10 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
                 }
             }
         }
-        const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
+        const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
         if (!entry || !entry->is_enum)
             return EVAL_INVALID_EXPRESSION;
-        int tagged = sym_types_enum_tagged(nominal_id);
+        int tagged = noll_types_enum_tagged(nominal_id);
         int64_t disc = 0;
         size_t base_address = 0;
         if (tagged){
@@ -1131,12 +1131,12 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         }
         for (size_t a = 0; a < expr->as.match.arm_count; a++){
             const MatchArm *arm = &expr->as.match.arms[a];
-            const SymField *variant = NULL;
+            const NollField *variant = NULL;
             size_t variant_index = 0;
             if (!arm->wildcard){
                 if (arm->nominal_id != nominal_id)
                     continue;
-                variant = sym_types_field(nominal_id, arm->variant, strlen(arm->variant));
+                variant = noll_types_field(nominal_id, arm->variant, strlen(arm->variant));
                 if (!variant || variant->discriminant != disc)
                     continue;
                 variant_index = (size_t)(variant - entry->fields);
@@ -1148,21 +1148,21 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
                 for (size_t b = 0; b < arm->binding_count && status == EVAL_OK; b++){
                     if (strcmp(arm->bindings[b], "_") == 0)
                         continue;
-                    SymTypeRef payload = variant->payload_types[b];
+                    NollTypeRef payload = variant->payload_types[b];
                     size_t poff = 0;
-                    if (!sym_types_enum_payload_offset(nominal_id, variant_index, b, &poff)){
+                    if (!noll_types_enum_payload_offset(nominal_id, variant_index, b, &poff)){
                         status = EVAL_INVALID_EXPRESSION;
                         break;
                     }
-                    int payload_is_agg = payload.kind == SYM_TYPE_REF_ARRAY ||
-                        (payload.kind == SYM_TYPE_REF_NOMINAL && sym_types_nominal(payload.nominal_id) && !sym_types_nominal(payload.nominal_id)->is_enum);
+                    int payload_is_agg = payload.kind == NOLL_TYPE_REF_ARRAY ||
+                        (payload.kind == NOLL_TYPE_REF_NOMINAL && noll_types_nominal(payload.nominal_id) && !noll_types_nominal(payload.nominal_id)->is_enum);
                     if (payload_is_agg){
                         size_t payload_size = 0, payload_align = 0;
-                        if (!sym_type_ref_size_align(payload, &payload_size, &payload_align)){
+                        if (!noll_type_ref_size_align(payload, &payload_size, &payload_align)){
                             status = EVAL_INVALID_EXPRESSION;
                             break;
                         }
-                        if (payload.kind == SYM_TYPE_REF_NOMINAL){
+                        if (payload.kind == NOLL_TYPE_REF_NOMINAL){
                             size_t units = (payload_size + 7) / 8;
                             if (!units) units = 1;
                             if (!environment_set_object(&local, arm->bindings[b], payload.nominal_id, units)){
@@ -1170,9 +1170,9 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
                                 break;
                             }
                         } else {
-                            SymTypeRef elem_ref = payload.elem_nominal >= 0
-                                ? sym_type_ref_nominal(payload.elem_nominal)
-                                : sym_type_ref_scalar(payload.scalar);
+                            NollTypeRef elem_ref = payload.elem_nominal >= 0
+                                ? noll_type_ref_nominal(payload.elem_nominal)
+                                : noll_type_ref_scalar(payload.scalar);
                             if (!environment_set_array(&local, arm->bindings[b], ref_category_kind(elem_ref), payload.array_length)){
                                 status = EVAL_OUT_OF_MEMORY;
                                 break;
@@ -1227,16 +1227,16 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         if (expr->as.field.base->kind == EXPR_SYMBOL){
             const char *base_name = expr->as.field.base->as.symbol.name;
             if (environment_entry_info(env, base_name, &(int){0}, &(int){0}, &(size_t){0}, &(size_t){0}, &(int){0}) < 0){
-                int nominal_id = sym_types_find(base_name, strlen(base_name));
-                const SymNominal *entry = nominal_id >= 0 ? sym_types_nominal(nominal_id) : NULL;
+                int nominal_id = noll_types_find(base_name, strlen(base_name));
+                const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
                 if (entry && entry->is_enum){
-                    const SymField *variant = sym_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
+                    const NollField *variant = noll_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
                     if (!variant)
                         return EVAL_UNDEFINED_SYMBOL;
-                    if (sym_types_enum_tagged(nominal_id)){
-                        if (!sym_types_layout(nominal_id))
+                    if (noll_types_enum_tagged(nominal_id)){
+                        if (!noll_types_layout(nominal_id))
                             return EVAL_INVALID_EXPRESSION;
-                        entry = sym_types_nominal(nominal_id);
+                        entry = noll_types_nominal(nominal_id);
                         size_t units = (entry->size + 7) / 8;
                         if (!units)
                             units = 1;
@@ -1263,24 +1263,24 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
             int nominal_id = -1;
             if (!expr_nominal_type(expr->as.field.base, env, &nominal_id))
                 return EVAL_INVALID_EXPRESSION;
-            const SymField *field = sym_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
+            const NollField *field = noll_types_field(nominal_id, expr->as.field.field, strlen(expr->as.field.field));
             if (!field)
                 return EVAL_INVALID_EXPRESSION;
-            if (field->type.kind == SYM_TYPE_REF_NOMINAL && sym_types_enum_tagged(field->type.nominal_id)){
+            if (field->type.kind == NOLL_TYPE_REF_NOMINAL && noll_types_enum_tagged(field->type.nominal_id)){
                 *result = (double)address;
                 return EVAL_OK;
             }
-            if (field->type.kind == SYM_TYPE_REF_ARRAY ||
-                (field->type.kind == SYM_TYPE_REF_NOMINAL && !sym_types_nominal(field->type.nominal_id)->is_enum))
+            if (field->type.kind == NOLL_TYPE_REF_ARRAY ||
+                (field->type.kind == NOLL_TYPE_REF_NOMINAL && !noll_types_nominal(field->type.nominal_id)->is_enum))
                 return EVAL_INVALID_EXPRESSION;
             return read_memory_value((Environment *)env, address, ref_category_kind(field->type), result);
         }
     }
     case EXPR_STRUCT_INIT: {
-        const SymNominal *entry = sym_types_nominal(expr->as.struct_init.nominal_id);
-        if (!entry || entry->is_enum || !sym_types_layout(expr->as.struct_init.nominal_id))
+        const NollNominal *entry = noll_types_nominal(expr->as.struct_init.nominal_id);
+        if (!entry || entry->is_enum || !noll_types_layout(expr->as.struct_init.nominal_id))
             return EVAL_INVALID_EXPRESSION;
-        entry = sym_types_nominal(expr->as.struct_init.nominal_id);
+        entry = noll_types_nominal(expr->as.struct_init.nominal_id);
         size_t units = (entry->size + 7) / 8;
         if (!units)
             units = 1;
@@ -1296,7 +1296,7 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
     case EXPR_SIZEOF: {
         size_t size = 0;
         size_t alignment = 0;
-        if (!sym_type_ref_size_align(expr->as.type_size.type, &size, &alignment))
+        if (!noll_type_ref_size_align(expr->as.type_size.type, &size, &alignment))
             return EVAL_INVALID_EXPRESSION;
         if (expr->as.type_size.mode == 0){
             *result = (double)size;
@@ -1305,7 +1305,7 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         } else {
             if (expr->as.type_size.type.nominal_id < 0)
                 return EVAL_INVALID_EXPRESSION;
-            const SymField *field = sym_types_field(expr->as.type_size.type.nominal_id,
+            const NollField *field = noll_types_field(expr->as.type_size.type.nominal_id,
                 expr->as.type_size.field_name, strlen(expr->as.type_size.field_name));
             if (!field)
                 return EVAL_INVALID_EXPRESSION;
@@ -1535,14 +1535,14 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
     case STMT_EXPRESSION:
         return eval_node(stmt->as.expression, env, result, depth);
     case STMT_LET: {
-        SymTypeRef declared = stmt->as.let.type;
-        if (declared.kind == SYM_TYPE_REF_NOMINAL &&
-            sym_types_nominal(declared.nominal_id) &&
-            (!sym_types_nominal(declared.nominal_id)->is_enum || sym_types_enum_tagged(declared.nominal_id))){
-            const SymNominal *entry = sym_types_nominal(declared.nominal_id);
-            if (!entry || !sym_types_layout(declared.nominal_id))
+        NollTypeRef declared = stmt->as.let.type;
+        if (declared.kind == NOLL_TYPE_REF_NOMINAL &&
+            noll_types_nominal(declared.nominal_id) &&
+            (!noll_types_nominal(declared.nominal_id)->is_enum || noll_types_enum_tagged(declared.nominal_id))){
+            const NollNominal *entry = noll_types_nominal(declared.nominal_id);
+            if (!entry || !noll_types_layout(declared.nominal_id))
                 return EVAL_INVALID_EXPRESSION;
-            entry = sym_types_nominal(declared.nominal_id);
+            entry = noll_types_nominal(declared.nominal_id);
             size_t units = (entry->size + 7) / 8;
             if (!units)
                 units = 1;
@@ -1562,7 +1562,7 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
             *result = 0.0;
             return EVAL_OK;
         }
-        if (declared.kind == SYM_TYPE_REF_ARRAY){
+        if (declared.kind == NOLL_TYPE_REF_ARRAY){
             const Expr *init = stmt->as.let.initializer;
             if (init->kind != EXPR_ARRAY_INIT || init->as.array_init.element_count != declared.array_length)
                 return EVAL_INVALID_EXPRESSION;
@@ -1598,52 +1598,52 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
         }
         if (status != EVAL_OK)
             return status;
-        if (declared.kind == SYM_TYPE_REF_POINTER){
+        if (declared.kind == NOLL_TYPE_REF_POINTER){
             int stored = declared.pointee_nominal >= 0
-                ? environment_set_ptr_nominal(env, stmt->as.let.name, (size_t)(int64_t)value, scalar_kind_of(declared.pointee_nominal >= 0 ? SYM_TYPE_I64 : declared.scalar), declared.pointee_nominal)
+                ? environment_set_ptr_nominal(env, stmt->as.let.name, (size_t)(int64_t)value, scalar_kind_of(declared.pointee_nominal >= 0 ? NOLL_TYPE_I64 : declared.scalar), declared.pointee_nominal)
                 : environment_set_ptr(env, stmt->as.let.name, (size_t)(int64_t)value, scalar_kind_of(declared.scalar));
             if (!stored)
                 return EVAL_OUT_OF_MEMORY;
             *result = value;
             return EVAL_OK;
         }
-        if (ref_is_scalar(declared, SYM_TYPE_I64) || ref_is_scalar(declared, SYM_TYPE_I32)){
+        if (ref_is_scalar(declared, NOLL_TYPE_I64) || ref_is_scalar(declared, NOLL_TYPE_I32)){
             int64_t ivalue = (int64_t)value;
             if (!environment_set_int(env, stmt->as.let.name, ivalue))
                 return EVAL_OUT_OF_MEMORY;
             *result = (double)ivalue;
             return EVAL_OK;
         }
-        if (ref_is_scalar(declared, SYM_TYPE_BOOL)){
+        if (ref_is_scalar(declared, NOLL_TYPE_BOOL)){
             int bvalue = value != 0.0;
             if (!environment_set_bool(env, stmt->as.let.name, bvalue))
                 return EVAL_OUT_OF_MEMORY;
             *result = bvalue ? 1.0 : 0.0;
             return EVAL_OK;
         }
-        if (declared.kind == SYM_TYPE_REF_NOMINAL &&
-            sym_types_nominal(declared.nominal_id) && sym_types_nominal(declared.nominal_id)->is_enum){
-            SymType underlying = sym_types_nominal(declared.nominal_id)->underlying;
-            double wrapped = trunc_to_width(value, (int)(sym_type_size(underlying) * 8), !sym_type_is_signed(underlying));
+        if (declared.kind == NOLL_TYPE_REF_NOMINAL &&
+            noll_types_nominal(declared.nominal_id) && noll_types_nominal(declared.nominal_id)->is_enum){
+            NollType underlying = noll_types_nominal(declared.nominal_id)->underlying;
+            double wrapped = trunc_to_width(value, (int)(noll_type_size(underlying) * 8), !noll_type_is_signed(underlying));
             if (!environment_set_int(env, stmt->as.let.name, (int64_t)wrapped))
                 return EVAL_OUT_OF_MEMORY;
             *result = wrapped;
             return EVAL_OK;
         }
-        if (ref_is_scalar(declared, SYM_TYPE_CHAR)){
+        if (ref_is_scalar(declared, NOLL_TYPE_CHAR)){
             int64_t cvalue = (int64_t)trunc_to_width(value, 8, 0);
             if (!environment_set_int(env, stmt->as.let.name, cvalue))
                 return EVAL_OUT_OF_MEMORY;
             *result = (double)cvalue;
             return EVAL_OK;
         }
-        if (declared.kind == SYM_TYPE_REF_FUNC){
+        if (declared.kind == NOLL_TYPE_REF_FUNC){
             if (!environment_set_int(env, stmt->as.let.name, (int64_t)value))
                 return EVAL_OUT_OF_MEMORY;
             *result = value;
             return EVAL_OK;
         }
-        if (!sym_type_ref_is_invalid(declared) && !ref_is_scalar(declared, SYM_TYPE_F64))
+        if (!noll_type_ref_is_invalid(declared) && !ref_is_scalar(declared, NOLL_TYPE_F64))
             return EVAL_INVALID_EXPRESSION;
         if (!environment_set(env, stmt->as.let.name, value))
             return EVAL_OUT_OF_MEMORY;
@@ -1727,21 +1727,21 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
         }
         if (nominal_id < 0 && !expr_nominal_type(base, env, &nominal_id))
             return EVAL_INVALID_EXPRESSION;
-        const SymField *field = sym_types_field(nominal_id, stmt->as.assign_field.field, strlen(stmt->as.assign_field.field));
+        const NollField *field = noll_types_field(nominal_id, stmt->as.assign_field.field, strlen(stmt->as.assign_field.field));
         if (!field)
             return EVAL_INVALID_EXPRESSION;
         size_t field_address = address;
-        if (field->type.kind == SYM_TYPE_REF_NOMINAL && (!sym_types_nominal(field->type.nominal_id)->is_enum || sym_types_enum_tagged(field->type.nominal_id))){
+        if (field->type.kind == NOLL_TYPE_REF_NOMINAL && (!noll_types_nominal(field->type.nominal_id)->is_enum || noll_types_enum_tagged(field->type.nominal_id))){
             status = eval_struct_init_into(env, field_address, field->type.nominal_id, stmt->as.assign_field.value, depth);
             if (status != EVAL_OK)
                 return status;
             *result = 0.0;
             return EVAL_OK;
         }
-        if (field->type.kind == SYM_TYPE_REF_ARRAY && stmt->as.assign_field.value->kind == EXPR_ARRAY_INIT){
+        if (field->type.kind == NOLL_TYPE_REF_ARRAY && stmt->as.assign_field.value->kind == EXPR_ARRAY_INIT){
             int elem_kind = ref_category_kind(field->type.elem_nominal >= 0
-                ? sym_type_ref_nominal(field->type.elem_nominal)
-                : sym_type_ref_scalar(field->type.scalar));
+                ? noll_type_ref_nominal(field->type.elem_nominal)
+                : noll_type_ref_scalar(field->type.scalar));
             for (size_t i = 0; i < stmt->as.assign_field.value->as.array_init.element_count; i++){
                 double element = 0.0;
                 status = eval_node(stmt->as.assign_field.value->as.array_init.elements[i], env, &element, depth);

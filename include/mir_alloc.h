@@ -6,6 +6,8 @@
 #define MIR_ALLOC_H
 #include <stddef.h>
 #include "mir.h"
+#include "mir_interference.h"
+#include "mir_liveness.h"
 /*
  * Deterministic linear-scan register allocation over MIR liveness.
  * The caller supplies an abstract pool of physical registers, each
@@ -54,6 +56,9 @@ typedef struct {
 } MirAllocation;
 MirAllocStatus mir_allocate(const MirModule *module, const MirRegisterPool *pool, MirAllocation **out_allocation);
 MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation);
+/* Same validation reusing caller-built liveness/interference
+ * analyses (ownership stays with the caller). */
+MirAllocStatus mir_allocation_validate_precomputed(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, const MirLiveness *live, const MirInterference *graph);
 void mir_allocation_free(MirAllocation *allocation);
 const char *mir_alloc_status_string(MirAllocStatus status);
 #endif

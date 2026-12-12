@@ -6,12 +6,24 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "mir_alloc.h"
 #include "mir_interference.h"
 #include "mir_interference.h"
 #include "mir_interference.h"
 #include "mir_liveness.h"
 #include "mir_validate.h"
+static double mir_profile_now(void){
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+static int mir_profile_enabled(void){
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("NOLL_PROFILE") != NULL;
+    return enabled;
+}
 typedef struct {
     int column;
     int vreg;
@@ -25,6 +37,7 @@ typedef struct {
     size_t segment_count;
     int physical_index;
     int spill_slot;
+    int next_on_phys;
 } Interval;
 typedef struct {
     size_t end;
@@ -346,17 +359,19 @@ static MirAllocStatus validate_pool(const MirRegisterPool *pool){
 static int pool_kind_for(int kind){
     return kind == MIR_VALUE_BOOL ? MIR_VALUE_INT : kind;
 }
-static int interval_conflicts_with_graph(const MirFunctionInterference *graph, const Interval *intervals, size_t count, int vreg, int physical_index){
-    if (!graph)
+static int phys_list_conflicts_with_graph(const MirFunctionInterference *graph, const Interval *intervals, const int *phys_head, int physical_index, int vreg, int exclude_index){
+    if (!graph || !phys_head)
         return 0;
-    for (size_t i = 0; i < count; i++){
-        if (intervals[i].physical_index == physical_index &&
-            mir_interference_has_edge(graph, vreg, intervals[i].vreg) == 1)
+    for (int idx = phys_head[physical_index]; idx >= 0; idx = intervals[idx].next_on_phys){
+        if (idx == exclude_index)
+            continue;
+        if (intervals[idx].physical_index == physical_index &&
+            mir_interference_has_edge(graph, vreg, intervals[idx].vreg) == 1)
             return 1;
     }
     return 0;
 }
-static int find_free_physical(const MirRegisterPool *pool, const Interval *intervals, const size_t *active, size_t active_count, int kind, const Interval *current, const int *group_parent, int current_index, const MirFunctionInterference *graph, size_t interval_count){
+static int find_free_physical(const MirRegisterPool *pool, const Interval *intervals, const size_t *active, size_t active_count, int kind, const Interval *current, const int *group_parent, int current_index, const MirFunctionInterference *graph, const int *phys_head){
     kind = pool_kind_for(kind);
     for (size_t p = 0; p < pool->register_count; p++){
         if ((int)pool->registers[p].kind != kind)
@@ -364,30 +379,19 @@ static int find_free_physical(const MirRegisterPool *pool, const Interval *inter
         int used = 0;
         for (size_t a = 0; a < active_count; a++){
             const Interval *other = &intervals[active[a]];
+            if (other->physical_index != (int)p)
+                continue;
             if (group_parent && dsu_find((int *)group_parent, (int)active[a]) == dsu_find((int *)group_parent, current_index))
                 continue;
-            if (other->physical_index == (int)p && intervals_overlap(other, current) &&
-                !(group_parent && dsu_find((int *)group_parent, (int)active[a]) == dsu_find((int *)group_parent, current_index))){
+            if (intervals_overlap(other, current)){
                 used = 1;
                 break;
             }
         }
-        if (!used && !interval_conflicts_with_graph(graph, intervals, interval_count, current->vreg, (int)p))
+        if (!used && !phys_list_conflicts_with_graph(graph, intervals, phys_head, (int)p, current->vreg, -1))
             return (int)p;
     }
     return -1;
-}
-static int interval_conflicts_excluding(const MirFunctionInterference *graph, const Interval *intervals, size_t count, int vreg, int physical_index, size_t exclude_index){
-    if (!graph)
-        return 0;
-    for (size_t i = 0; i < count; i++){
-        if (i == exclude_index)
-            continue;
-        if (intervals[i].physical_index == physical_index &&
-            mir_interference_has_edge(graph, vreg, intervals[i].vreg) == 1)
-            return 1;
-    }
-    return 0;
 }
 static MirAllocStatus take_spill_slot(int **free_slots, size_t *free_count, size_t *free_capacity, int *next_spill, int *slot_out){
     (void)free_slots;
@@ -437,11 +441,21 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
     SpilledEntry *spilled = malloc(count * sizeof(*spilled));
     int *free_slots = NULL;
     int *group_parent = NULL;
+    int *phys_head = NULL;
     size_t free_count = 0;
     size_t free_capacity = 0;
     MirAllocStatus status = MIR_ALLOC_OK;
     if (!kinds || !intervals || !active || !spilled)
         status = MIR_ALLOC_OUT_OF_MEMORY;
+    if (status == MIR_ALLOC_OK && pool->register_count){
+        phys_head = malloc(pool->register_count * sizeof(*phys_head));
+        if (!phys_head)
+            status = MIR_ALLOC_OUT_OF_MEMORY;
+        else {
+            for (size_t pi = 0; pi < pool->register_count; pi++)
+                phys_head[pi] = -1;
+        }
+    }
     if (status == MIR_ALLOC_OK)
         status = compute_kinds(module, function, live, kinds);
     for (size_t i = 0; i < count && status == MIR_ALLOC_OK; i++){
@@ -453,9 +467,12 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         intervals[i].segment_count = live->registers[i].segment_count;
         intervals[i].physical_index = -1;
         intervals[i].spill_slot = -1;
+        intervals[i].next_on_phys = -1;
     }
     if (status == MIR_ALLOC_OK && count > 1)
         qsort(intervals, count, sizeof(*intervals), compare_intervals);
+    double profile_t0 = mir_profile_now();
+    if (mir_profile_enabled()) fprintf(stderr, "mir_alloc build ms=%.3f vregs=%zu\n", profile_t0 * 1e3, count);
     if (status == MIR_ALLOC_OK && graph && graph->move_count){
         group_parent = malloc(count * sizeof(*group_parent));
         int *group_head = malloc(count * sizeof(*group_head));
@@ -528,6 +545,8 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         free(index_by_vreg);
         free(by_position);
     }
+    if (mir_profile_enabled()) fprintf(stderr, "mir_alloc groups ms=%.3f\n", (mir_profile_now() - profile_t0) * 1e3);
+    double profile_t1 = mir_profile_now();
     size_t active_count = 0;
     size_t spilled_count = 0;
     int next_spill = 0;
@@ -573,7 +592,7 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                             intervals_overlap(&intervals[active[a]], current))
                             in_use = 1;
                     }
-                    if (!in_use && !interval_conflicts_with_graph(graph, intervals, count, current->vreg, candidate))
+                    if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current->vreg, -1))
                         physical = candidate;
                     break;
                 }
@@ -602,7 +621,7 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                             intervals_overlap(&intervals[active[a]], current))
                             in_use = 1;
                     }
-                    if (!in_use && !interval_conflicts_with_graph(graph, intervals, count, current->vreg, candidate))
+                    if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current->vreg, -1))
                         physical = candidate;
                     break;
                 }
@@ -624,16 +643,20 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                         intervals_overlap(&intervals[active[a]], current))
                         in_use = 1;
                 }
-                if (!in_use && !interval_conflicts_with_graph(graph, intervals, count, current->vreg, candidate))
+                if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current->vreg, -1))
                     physical = candidate;
             }
         }
         if (physical < 0)
-            physical = find_free_physical(pool, intervals, active, active_count, current->kind, current, group_parent, (int)idx, graph, count);
-        if (physical >= 0 && interval_conflicts_with_graph(graph, intervals, count, current->vreg, physical))
+            physical = find_free_physical(pool, intervals, active, active_count, current->kind, current, group_parent, (int)idx, graph, phys_head);
+        if (physical >= 0 && phys_list_conflicts_with_graph(graph, intervals, phys_head, physical, current->vreg, -1))
             physical = -1;
         if (physical >= 0){
             current->physical_index = physical;
+            if (phys_head){
+                current->next_on_phys = phys_head[physical];
+                phys_head[physical] = (int)idx;
+            }
             active[active_count++] = idx;
             continue;
         }
@@ -663,7 +686,7 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
             }
         }
         int steal_victim = candidate != SIZE_MAX && candidate_end > current->end && !steal_blocked &&
-            !interval_conflicts_excluding(graph, intervals, count, current->vreg, intervals[candidate].physical_index, candidate);
+            !phys_list_conflicts_with_graph(graph, intervals, phys_head, intervals[candidate].physical_index, current->vreg, (int)candidate);
         if (steal_victim){
             /* A victim's hull starts in the past, so it may overlap
              * the previous holder of a recycled slot; victims
@@ -681,6 +704,10 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         if (steal_victim){
             Interval *victim = &intervals[candidate];
             current->physical_index = victim->physical_index;
+            if (phys_head){
+                current->next_on_phys = phys_head[current->physical_index];
+                phys_head[current->physical_index] = (int)idx;
+            }
             victim->physical_index = -1;
             victim->spill_slot = slot;
             spilled[spilled_count].end = victim->end;
@@ -701,6 +728,7 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
             spilled_count++;
         }
     }
+    if (mir_profile_enabled()) fprintf(stderr, "mir_alloc assign ms=%.3f spills=%d\n", (mir_profile_now() - profile_t1) * 1e3, next_spill);
     if (status == MIR_ALLOC_OK){
         if (count > SIZE_MAX / sizeof(*out->assignments) ||
             (count && ! intervals)){
@@ -735,6 +763,7 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
     }
     free(kinds);
     free(group_parent);
+    free(phys_head);
     free(intervals);
     free(active);
     free(spilled);
@@ -772,7 +801,7 @@ MirAllocStatus mir_allocate(const MirModule *module, const MirRegisterPool *pool
         result->function_count = module->function_count;
     }
     MirInterference *graph = NULL;
-    MirInterferenceStatus graph_status = mir_interference_build(module, &graph);
+    MirInterferenceStatus graph_status = mir_interference_build_with_live(module, live, &graph);
     if (graph_status == MIR_INTERFERE_OUT_OF_MEMORY){
         mir_allocation_free(result);
         mir_liveness_free(live);
@@ -812,35 +841,20 @@ static int move_connected_dsu(const int *parent, int parent_size, int left, int 
         return 0;
     return dsu_find((int *)parent, left) == dsu_find((int *)parent, right);
 }
-MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation){
-    if (!module)
-        return MIR_ALLOC_INVALID_MODULE;
-    MirAllocStatus status = validate_pool(pool);
-    if (status != MIR_ALLOC_OK)
-        return status;
-    if (!allocation)
-        return MIR_ALLOC_INVALID_ALLOCATION;
-    if (allocation->function_count != module->function_count)
-        return MIR_ALLOC_INVALID_ALLOCATION;
-    MirLiveness *live = NULL;
-    MirLivenessStatus live_status = mir_liveness_analyze(module, &live);
-    if (live_status == MIR_LIVENESS_OUT_OF_MEMORY)
-        return MIR_ALLOC_OUT_OF_MEMORY;
-    if (live_status == MIR_LIVENESS_INVALID_MODULE)
-        return MIR_ALLOC_INVALID_MODULE;
-    if (live_status != MIR_LIVENESS_OK)
-        return MIR_ALLOC_INVALID_MIR;
-    MirInterference *graph = NULL;
-    MirInterferenceStatus graph_status = mir_interference_build(module, &graph);
-    if (graph_status == MIR_INTERFERE_OUT_OF_MEMORY){
-        mir_liveness_free(live);
-        return MIR_ALLOC_OUT_OF_MEMORY;
-    }
-    if (graph_status != MIR_INTERFERE_OK){
-        mir_liveness_free(live);
-        return MIR_ALLOC_INVALID_MIR;
-    }
-    status = MIR_ALLOC_OK;
+static const MirVRegAssignment *val_sort_assignments;
+static int compare_assignment_holders(const void *a, const void *b){
+    const MirVRegAssignment *left = &val_sort_assignments[*(const int *)a];
+    const MirVRegAssignment *right = &val_sort_assignments[*(const int *)b];
+    if (left->location != right->location)
+        return left->location < right->location ? -1 : 1;
+    int left_holder = left->location == MIR_LOCATION_REGISTER ? left->physical_register : left->spill_slot;
+    int right_holder = right->location == MIR_LOCATION_REGISTER ? right->physical_register : right->spill_slot;
+    if (left_holder != right_holder)
+        return left_holder < right_holder ? -1 : 1;
+    return 0;
+}
+static MirAllocStatus mir_allocation_validate_with_analyses(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, const MirLiveness *live, const MirInterference *graph){
+    MirAllocStatus status = MIR_ALLOC_OK;
     for (size_t f = 0; f < module->function_count && status == MIR_ALLOC_OK; f++){
         const MirFunction *function = &module->functions[f];
         const MirFunctionAllocation *fn_alloc = &allocation->functions[f];
@@ -874,10 +888,12 @@ MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegiste
             }
         }
         if (fn_alloc->function_id != function->id){
+            free(move_parent);
             status = MIR_ALLOC_INVALID_ALLOCATION;
             break;
         }
         if (fn_live->register_count > SIZE_MAX / sizeof(int)){
+            free(move_parent);
             status = MIR_ALLOC_OUT_OF_MEMORY;
             break;
         }
@@ -937,47 +953,111 @@ MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegiste
                 status = MIR_ALLOC_INVALID_ALLOCATION;
             }
         }
-        for (size_t a = 0; a < fn_alloc->assignment_count && status == MIR_ALLOC_OK; a++){
-            const MirVRegAssignment *left = &fn_alloc->assignments[a];
-            int left_column = live_column(fn_live, left->vreg);
-            for (size_t b = a + 1; b < fn_alloc->assignment_count; b++){
-                const MirVRegAssignment *right = &fn_alloc->assignments[b];
-                int right_column = live_column(fn_live, right->vreg);
-                int overlap = segments_overlap(
-                    fn_live->registers[left_column].segments, fn_live->registers[left_column].segment_count,
-                    starts[left_column], ends[left_column],
-                    fn_live->registers[right_column].segments, fn_live->registers[right_column].segment_count,
-                    starts[right_column], ends[right_column]);
-                if (!overlap)
-                    continue;
-                if (left->location == MIR_LOCATION_REGISTER && right->location == MIR_LOCATION_REGISTER &&
-                    left->physical_register == right->physical_register &&
-                    !(move_connected_dsu(move_parent, move_parent_size, left->vreg, right->vreg) || is_move_pair(fn_graph, left->vreg, right->vreg))){
-                    /* Move counterparts may share a register even
-                     * though their segments touch at the copy; the
-                     * interference-edge check below still applies. */
-                    status = MIR_ALLOC_INVALID_ALLOCATION;
+        {
+            /* Bucket assignments by holder (register or spill slot)
+             * so pair checks only run within same-holder runs. */
+            size_t assignment_count = fn_alloc->assignment_count;
+            int *order = NULL;
+            int *assign_columns = NULL;
+            if (assignment_count){
+                order = malloc(assignment_count * sizeof(*order));
+                assign_columns = malloc(assignment_count * sizeof(*assign_columns));
+                if (!order || !assign_columns){
+                    free(order);
+                    free(assign_columns);
+                    free(kinds);
+                    free(starts);
+                    free(ends);
+                    free(move_parent);
+                    return MIR_ALLOC_OUT_OF_MEMORY;
                 }
-                if (left->location == MIR_LOCATION_SPILL && right->location == MIR_LOCATION_SPILL &&
-                    left->spill_slot == right->spill_slot){
-                    status = MIR_ALLOC_INVALID_ALLOCATION;
+                for (size_t i = 0; i < assignment_count; i++){
+                    order[i] = (int)i;
+                    assign_columns[i] = live_column(fn_live, fn_alloc->assignments[i].vreg);
                 }
-                if (status != MIR_ALLOC_OK)
-                    break;
+                val_sort_assignments = fn_alloc->assignments;
+                if (assignment_count > 1)
+                    qsort(order, assignment_count, sizeof(*order), compare_assignment_holders);
             }
-        }
-        for (size_t a = 0; a < fn_alloc->assignment_count && status == MIR_ALLOC_OK; a++){
-            const MirVRegAssignment *left = &fn_alloc->assignments[a];
-            if (left->location != MIR_LOCATION_REGISTER)
-                continue;
-            for (size_t b = a + 1; b < fn_alloc->assignment_count; b++){
-                const MirVRegAssignment *right = &fn_alloc->assignments[b];
-                if (right->location != MIR_LOCATION_REGISTER || right->physical_register != left->physical_register)
-                    continue;
-                if (mir_interference_has_edge(fn_graph, left->vreg, right->vreg) == 1){
-                    status = MIR_ALLOC_INVALID_ALLOCATION;
-                    break;
+            size_t run_start = 0;
+            while (run_start < assignment_count && status == MIR_ALLOC_OK){
+                size_t run_end = run_start + 1;
+                const MirVRegAssignment *first = &fn_alloc->assignments[order[run_start]];
+                while (run_end < assignment_count){
+                    const MirVRegAssignment *candidate = &fn_alloc->assignments[order[run_end]];
+                    int same = candidate->location == first->location &&
+                        (first->location == MIR_LOCATION_REGISTER
+                            ? candidate->physical_register == first->physical_register
+                            : candidate->spill_slot == first->spill_slot);
+                    if (!same)
+                        break;
+                    run_end++;
                 }
+                for (size_t a = run_start; a < run_end && status == MIR_ALLOC_OK; a++){
+                    const MirVRegAssignment *left = &fn_alloc->assignments[order[a]];
+                    int left_column = assign_columns[order[a]];
+                    for (size_t b = a + 1; b < run_end; b++){
+                        const MirVRegAssignment *right = &fn_alloc->assignments[order[b]];
+                        int right_column = assign_columns[order[b]];
+                        int overlap = segments_overlap(
+                            fn_live->registers[left_column].segments, fn_live->registers[left_column].segment_count,
+                            starts[left_column], ends[left_column],
+                            fn_live->registers[right_column].segments, fn_live->registers[right_column].segment_count,
+                            starts[right_column], ends[right_column]);
+                        if (!overlap)
+                            continue;
+                        if (left->location == MIR_LOCATION_REGISTER &&
+                            !(move_connected_dsu(move_parent, move_parent_size, left->vreg, right->vreg) || is_move_pair(fn_graph, left->vreg, right->vreg))){
+                            /* Move counterparts may share a register even
+                             * though their segments touch at the copy; the
+                             * interference-edge check below still applies. */
+                            status = MIR_ALLOC_INVALID_ALLOCATION;
+                        }
+                        if (left->location == MIR_LOCATION_SPILL){
+                            status = MIR_ALLOC_INVALID_ALLOCATION;
+                        }
+                        if (status != MIR_ALLOC_OK)
+                            break;
+                    }
+                }
+                run_start = run_end;
+            }
+            free(order);
+            free(assign_columns);
+        }
+        if (status == MIR_ALLOC_OK && fn_graph->node_count){
+            int max_vreg = -1;
+            for (size_t i = 0; i < fn_alloc->assignment_count; i++){
+                if (fn_alloc->assignments[i].vreg > max_vreg)
+                    max_vreg = fn_alloc->assignments[i].vreg;
+            }
+            int *assignment_by_vreg = max_vreg >= 0 ? malloc(((size_t)max_vreg + 1) * sizeof(*assignment_by_vreg)) : NULL;
+            if (!assignment_by_vreg && max_vreg >= 0){
+                status = MIR_ALLOC_OUT_OF_MEMORY;
+            } else if (assignment_by_vreg){
+                for (int v = 0; v <= max_vreg; v++)
+                    assignment_by_vreg[v] = -1;
+                for (size_t i = 0; i < fn_alloc->assignment_count; i++)
+                    assignment_by_vreg[fn_alloc->assignments[i].vreg] = (int)i;
+                for (size_t n = 0; n < fn_graph->node_count && status == MIR_ALLOC_OK; n++){
+                    const MirInterferenceNode *node = &fn_graph->nodes[n];
+                    if (node->vreg < 0 || node->vreg > max_vreg || assignment_by_vreg[node->vreg] < 0)
+                        continue;
+                    const MirVRegAssignment *left = &fn_alloc->assignments[assignment_by_vreg[node->vreg]];
+                    if (left->location != MIR_LOCATION_REGISTER)
+                        continue;
+                    for (size_t nb = 0; nb < node->neighbor_count; nb++){
+                        int other = node->neighbors[nb];
+                        if (other <= node->vreg || other > max_vreg || assignment_by_vreg[other] < 0)
+                            continue;
+                        const MirVRegAssignment *right = &fn_alloc->assignments[assignment_by_vreg[other]];
+                        if (right->location == MIR_LOCATION_REGISTER && right->physical_register == left->physical_register){
+                            status = MIR_ALLOC_INVALID_ALLOCATION;
+                            break;
+                        }
+                    }
+                }
+                free(assignment_by_vreg);
             }
         }
         free(kinds);
@@ -985,8 +1065,6 @@ MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegiste
         free(ends);
         free(move_parent);
     }
-    mir_liveness_free(live);
-    mir_interference_free(graph);
     return status;
 }
 void mir_allocation_free(MirAllocation *allocation){
@@ -1009,4 +1087,51 @@ const char *mir_alloc_status_string(MirAllocStatus status){
     case MIR_ALLOC_OUT_OF_MEMORY: return "out of memory";
     }
     return "invalid module";
+}
+MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation){
+    if (!module)
+        return MIR_ALLOC_INVALID_MODULE;
+    MirAllocStatus status = validate_pool(pool);
+    if (status != MIR_ALLOC_OK)
+        return status;
+    if (!allocation)
+        return MIR_ALLOC_INVALID_ALLOCATION;
+    if (allocation->function_count != module->function_count)
+        return MIR_ALLOC_INVALID_ALLOCATION;
+    MirLiveness *live = NULL;
+    MirLivenessStatus live_status = mir_liveness_analyze(module, &live);
+    if (live_status == MIR_LIVENESS_OUT_OF_MEMORY)
+        return MIR_ALLOC_OUT_OF_MEMORY;
+    if (live_status == MIR_LIVENESS_INVALID_MODULE)
+        return MIR_ALLOC_INVALID_MODULE;
+    if (live_status != MIR_LIVENESS_OK)
+        return MIR_ALLOC_INVALID_MIR;
+    MirInterference *graph = NULL;
+    MirInterferenceStatus graph_status = mir_interference_build_with_live(module, live, &graph);
+    if (graph_status == MIR_INTERFERE_OUT_OF_MEMORY){
+        mir_liveness_free(live);
+        return MIR_ALLOC_OUT_OF_MEMORY;
+    }
+    if (graph_status != MIR_INTERFERE_OK){
+        mir_liveness_free(live);
+        return MIR_ALLOC_INVALID_MIR;
+    }
+    status = mir_allocation_validate_with_analyses(module, pool, allocation, live, graph);
+    mir_liveness_free(live);
+    mir_interference_free(graph);
+    return status;
+}
+MirAllocStatus mir_allocation_validate_precomputed(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, const MirLiveness *live, const MirInterference *graph){
+    if (!module)
+        return MIR_ALLOC_INVALID_MODULE;
+    MirAllocStatus status = validate_pool(pool);
+    if (status != MIR_ALLOC_OK)
+        return status;
+    if (!allocation)
+        return MIR_ALLOC_INVALID_ALLOCATION;
+    if (!live || !graph)
+        return MIR_ALLOC_INVALID_MODULE;
+    if (allocation->function_count != module->function_count)
+        return MIR_ALLOC_INVALID_ALLOCATION;
+    return mir_allocation_validate_with_analyses(module, pool, allocation, live, graph);
 }

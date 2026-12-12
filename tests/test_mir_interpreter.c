@@ -346,8 +346,8 @@ static void gen_expr(StrBuf *buf, Rng *rng, int depth){
     sb_puts(buf, ")");
 }
 static void test_randomized_differential(void){
-    const char *seed_text = getenv("SYM_MIR_DIFF_SEED");
-    const char *count_text = getenv("SYM_MIR_DIFF_COUNT");
+    const char *seed_text = getenv("NOLL_MIR_DIFF_SEED");
+    const char *count_text = getenv("NOLL_MIR_DIFF_COUNT");
     Rng rng;
     rng.state = seed_text ? (uint32_t)strtoul(seed_text, NULL, 10) : 20261210u;
     int count = count_text ? atoi(count_text) : 200;

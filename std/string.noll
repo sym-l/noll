@@ -1,5 +1,5 @@
 // std.string: byte-string helpers over *const char.
-// Import with: import "std/string.sym";
+// Import with: import "std/string.noll";
 // Strings are immutable NUL-terminated byte sequences; helpers
 // here only read them (copy targets are caller-owned buffers).
 fn str_len(s: *const char) -> i64 {

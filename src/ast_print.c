@@ -94,7 +94,7 @@ static void print_node(FILE *stream, const Expr *expr, int parent_precedence, in
         fputc('?', stream);
         break;
     case EXPR_VARIANT_CTOR: {
-        const SymNominal *entry = sym_types_nominal(expr->as.variant_ctor.nominal_id);
+        const NollNominal *entry = noll_types_nominal(expr->as.variant_ctor.nominal_id);
         fprintf(stream, "%s.%s(", entry && entry->name ? entry->name : "?", expr->as.variant_ctor.variant);
         for (size_t i = 0; i < expr->as.variant_ctor.argument_count; i++){
             if (i) fputs(", ", stream);
@@ -113,7 +113,7 @@ static void print_node(FILE *stream, const Expr *expr, int parent_precedence, in
             if (arm->wildcard){
                 fputc('_', stream);
             } else {
-                const SymNominal *entry = sym_types_nominal(arm->nominal_id);
+                const NollNominal *entry = noll_types_nominal(arm->nominal_id);
                 fprintf(stream, "%s.%s", entry && entry->name ? entry->name : "?", arm->variant);
                 if (arm->binding_count){
                     fputc('(', stream);

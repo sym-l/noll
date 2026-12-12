@@ -5,120 +5,120 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "sym_types.h"
-const char *sym_type_name(SymType type){
+#include "noll_types.h"
+const char *noll_type_name(NollType type){
     switch (type){
-    case SYM_TYPE_VOID: return "void";
-    case SYM_TYPE_BOOL: return "bool";
-    case SYM_TYPE_I8: return "i8";
-    case SYM_TYPE_I16: return "i16";
-    case SYM_TYPE_I32: return "i32";
-    case SYM_TYPE_I64: return "i64";
-    case SYM_TYPE_U8: return "u8";
-    case SYM_TYPE_U16: return "u16";
-    case SYM_TYPE_U32: return "u32";
-    case SYM_TYPE_U64: return "u64";
-    case SYM_TYPE_F32: return "f32";
-    case SYM_TYPE_F64: return "f64";
-    case SYM_TYPE_CHAR: return "char";
+    case NOLL_TYPE_VOID: return "void";
+    case NOLL_TYPE_BOOL: return "bool";
+    case NOLL_TYPE_I8: return "i8";
+    case NOLL_TYPE_I16: return "i16";
+    case NOLL_TYPE_I32: return "i32";
+    case NOLL_TYPE_I64: return "i64";
+    case NOLL_TYPE_U8: return "u8";
+    case NOLL_TYPE_U16: return "u16";
+    case NOLL_TYPE_U32: return "u32";
+    case NOLL_TYPE_U64: return "u64";
+    case NOLL_TYPE_F32: return "f32";
+    case NOLL_TYPE_F64: return "f64";
+    case NOLL_TYPE_CHAR: return "char";
     default: return "<none>";
     }
 }
-SymType sym_type_from_name(const char *name, size_t length){
-    static const struct { const char *name; SymType type; } types[] = {
-        {"void", SYM_TYPE_VOID}, {"bool", SYM_TYPE_BOOL},
-        {"i8", SYM_TYPE_I8}, {"i16", SYM_TYPE_I16},
-        {"i32", SYM_TYPE_I32}, {"i64", SYM_TYPE_I64},
-        {"u8", SYM_TYPE_U8}, {"u16", SYM_TYPE_U16},
-        {"u32", SYM_TYPE_U32}, {"u64", SYM_TYPE_U64},
-        {"f32", SYM_TYPE_F32}, {"f64", SYM_TYPE_F64},
-        {"char", SYM_TYPE_CHAR}
+NollType noll_type_from_name(const char *name, size_t length){
+    static const struct { const char *name; NollType type; } types[] = {
+        {"void", NOLL_TYPE_VOID}, {"bool", NOLL_TYPE_BOOL},
+        {"i8", NOLL_TYPE_I8}, {"i16", NOLL_TYPE_I16},
+        {"i32", NOLL_TYPE_I32}, {"i64", NOLL_TYPE_I64},
+        {"u8", NOLL_TYPE_U8}, {"u16", NOLL_TYPE_U16},
+        {"u32", NOLL_TYPE_U32}, {"u64", NOLL_TYPE_U64},
+        {"f32", NOLL_TYPE_F32}, {"f64", NOLL_TYPE_F64},
+        {"char", NOLL_TYPE_CHAR}
     };
     if (!name)
-        return SYM_TYPE_INVALID;
+        return NOLL_TYPE_INVALID;
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++){
         if (strlen(types[i].name) == length && memcmp(name, types[i].name, length) == 0)
             return types[i].type;
     }
-    return SYM_TYPE_INVALID;
+    return NOLL_TYPE_INVALID;
 }
-int sym_type_is_integer(SymType type){
+int noll_type_is_integer(NollType type){
     switch (type){
-    case SYM_TYPE_I8:
-    case SYM_TYPE_I16:
-    case SYM_TYPE_I32:
-    case SYM_TYPE_I64:
-    case SYM_TYPE_U8:
-    case SYM_TYPE_U16:
-    case SYM_TYPE_U32:
-    case SYM_TYPE_U64:
-    case SYM_TYPE_CHAR:
+    case NOLL_TYPE_I8:
+    case NOLL_TYPE_I16:
+    case NOLL_TYPE_I32:
+    case NOLL_TYPE_I64:
+    case NOLL_TYPE_U8:
+    case NOLL_TYPE_U16:
+    case NOLL_TYPE_U32:
+    case NOLL_TYPE_U64:
+    case NOLL_TYPE_CHAR:
         return 1;
     default:
         return 0;
     }
 }
-int sym_type_is_signed(SymType type){
+int noll_type_is_signed(NollType type){
     switch (type){
-    case SYM_TYPE_I8:
-    case SYM_TYPE_I16:
-    case SYM_TYPE_I32:
-    case SYM_TYPE_I64:
-    case SYM_TYPE_CHAR:
+    case NOLL_TYPE_I8:
+    case NOLL_TYPE_I16:
+    case NOLL_TYPE_I32:
+    case NOLL_TYPE_I64:
+    case NOLL_TYPE_CHAR:
         return 1;
     default:
         return 0;
     }
 }
-int sym_type_is_float(SymType type){
-    return type == SYM_TYPE_F32 || type == SYM_TYPE_F64;
+int noll_type_is_float(NollType type){
+    return type == NOLL_TYPE_F32 || type == NOLL_TYPE_F64;
 }
-size_t sym_type_size(SymType type){
+size_t noll_type_size(NollType type){
     switch (type){
-    case SYM_TYPE_VOID: return 0;
-    case SYM_TYPE_BOOL: return 1;
-    case SYM_TYPE_I8:
-    case SYM_TYPE_U8:
-    case SYM_TYPE_CHAR: return 1;
-    case SYM_TYPE_I16:
-    case SYM_TYPE_U16: return 2;
-    case SYM_TYPE_I32:
-    case SYM_TYPE_U32:
-    case SYM_TYPE_F32: return 4;
-    case SYM_TYPE_I64:
-    case SYM_TYPE_U64:
-    case SYM_TYPE_F64: return 8;
+    case NOLL_TYPE_VOID: return 0;
+    case NOLL_TYPE_BOOL: return 1;
+    case NOLL_TYPE_I8:
+    case NOLL_TYPE_U8:
+    case NOLL_TYPE_CHAR: return 1;
+    case NOLL_TYPE_I16:
+    case NOLL_TYPE_U16: return 2;
+    case NOLL_TYPE_I32:
+    case NOLL_TYPE_U32:
+    case NOLL_TYPE_F32: return 4;
+    case NOLL_TYPE_I64:
+    case NOLL_TYPE_U64:
+    case NOLL_TYPE_F64: return 8;
     default: return 0;
     }
 }
-size_t sym_type_alignment(SymType type){
-    size_t size = sym_type_size(type);
+size_t noll_type_alignment(NollType type){
+    size_t size = noll_type_size(type);
     return size ? size : 1;
 }
-int sym_type_lowering_supported(SymType type){
-    return type == SYM_TYPE_I8 || type == SYM_TYPE_I16 || type == SYM_TYPE_I32 ||
-           type == SYM_TYPE_I64 || type == SYM_TYPE_U8 || type == SYM_TYPE_U16 ||
-           type == SYM_TYPE_U32 || type == SYM_TYPE_U64 ||
-           type == SYM_TYPE_F64 || type == SYM_TYPE_BOOL || type == SYM_TYPE_CHAR;
+int noll_type_lowering_supported(NollType type){
+    return type == NOLL_TYPE_I8 || type == NOLL_TYPE_I16 || type == NOLL_TYPE_I32 ||
+           type == NOLL_TYPE_I64 || type == NOLL_TYPE_U8 || type == NOLL_TYPE_U16 ||
+           type == NOLL_TYPE_U32 || type == NOLL_TYPE_U64 ||
+           type == NOLL_TYPE_F64 || type == NOLL_TYPE_BOOL || type == NOLL_TYPE_CHAR;
 }
-const char *sym_type_status_note(SymType type){
+const char *noll_type_status_note(NollType type){
     (void)type;
     return "integer, f64, bool, pointer and array types are lowered; f32 is not supported yet";
 }
-SymTypeRef sym_type_ref_scalar(SymType type){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_scalar(NollType type){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_SCALAR;
+    ref.kind = NOLL_TYPE_REF_SCALAR;
     ref.scalar = type;
     ref.nominal_id = -1;
     ref.pointee_nominal = -1;
     ref.elem_nominal = -1;
     return ref;
 }
-SymTypeRef sym_type_ref_pointer(SymType pointee, int pointee_const){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_pointer(NollType pointee, int pointee_const){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_POINTER;
+    ref.kind = NOLL_TYPE_REF_POINTER;
     ref.scalar = pointee;
     ref.pointee_const = pointee_const ? 1 : 0;
     ref.nominal_id = -1;
@@ -126,10 +126,10 @@ SymTypeRef sym_type_ref_pointer(SymType pointee, int pointee_const){
     ref.elem_nominal = -1;
     return ref;
 }
-SymTypeRef sym_type_ref_array(SymType element, size_t length){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_array(NollType element, size_t length){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_ARRAY;
+    ref.kind = NOLL_TYPE_REF_ARRAY;
     ref.scalar = element;
     ref.array_length = length;
     ref.nominal_id = -1;
@@ -137,73 +137,73 @@ SymTypeRef sym_type_ref_array(SymType element, size_t length){
     ref.elem_nominal = -1;
     return ref;
 }
-int sym_type_ref_is_invalid(SymTypeRef type){
-    return type.kind == SYM_TYPE_REF_SCALAR && type.scalar == SYM_TYPE_INVALID;
+int noll_type_ref_is_invalid(NollTypeRef type){
+    return type.kind == NOLL_TYPE_REF_SCALAR && type.scalar == NOLL_TYPE_INVALID;
 }
-int sym_type_ref_equal(SymTypeRef a, SymTypeRef b){
+int noll_type_ref_equal(NollTypeRef a, NollTypeRef b){
     if (a.kind != b.kind)
         return 0;
     switch (a.kind){
-    case SYM_TYPE_REF_SCALAR:
-    case SYM_TYPE_REF_NULL:
+    case NOLL_TYPE_REF_SCALAR:
+    case NOLL_TYPE_REF_NULL:
         return a.scalar == b.scalar;
-    case SYM_TYPE_REF_POINTER:
+    case NOLL_TYPE_REF_POINTER:
         return a.scalar == b.scalar && a.pointee_const == b.pointee_const &&
                a.pointee_nominal == b.pointee_nominal;
-    case SYM_TYPE_REF_ARRAY:
+    case NOLL_TYPE_REF_ARRAY:
         return a.scalar == b.scalar && a.array_length == b.array_length &&
                a.elem_nominal == b.elem_nominal;
-    case SYM_TYPE_REF_NOMINAL:
-    case SYM_TYPE_REF_FUNC:
+    case NOLL_TYPE_REF_NOMINAL:
+    case NOLL_TYPE_REF_FUNC:
         return a.nominal_id == b.nominal_id;
     }
     return 0;
 }
-int sym_type_ref_is_pointer(SymTypeRef type){
-    return type.kind == SYM_TYPE_REF_POINTER;
+int noll_type_ref_is_pointer(NollTypeRef type){
+    return type.kind == NOLL_TYPE_REF_POINTER;
 }
-int sym_type_ref_is_array(SymTypeRef type){
-    return type.kind == SYM_TYPE_REF_ARRAY;
+int noll_type_ref_is_array(NollTypeRef type){
+    return type.kind == NOLL_TYPE_REF_ARRAY;
 }
-void sym_type_ref_format(SymTypeRef type, char *buffer, size_t capacity){
+void noll_type_ref_format(NollTypeRef type, char *buffer, size_t capacity){
     if (!buffer || !capacity)
         return;
     switch (type.kind){
-    case SYM_TYPE_REF_SCALAR:
-        snprintf(buffer, capacity, "%s", sym_type_name(type.scalar));
+    case NOLL_TYPE_REF_SCALAR:
+        snprintf(buffer, capacity, "%s", noll_type_name(type.scalar));
         return;
-    case SYM_TYPE_REF_POINTER: {
-        const char *pointee_name = sym_type_name(type.scalar);
+    case NOLL_TYPE_REF_POINTER: {
+        const char *pointee_name = noll_type_name(type.scalar);
         char nominal_name[128];
         if (type.pointee_nominal >= 0){
-            const SymNominal *entry = sym_types_nominal(type.pointee_nominal);
+            const NollNominal *entry = noll_types_nominal(type.pointee_nominal);
             snprintf(nominal_name, sizeof(nominal_name), "%s", entry ? entry->name : "?");
             pointee_name = nominal_name;
         }
         snprintf(buffer, capacity, "*%s%s", type.pointee_const ? "const " : "", pointee_name);
         return;
     }
-    case SYM_TYPE_REF_ARRAY: {
-        const char *elem_name = sym_type_name(type.scalar);
+    case NOLL_TYPE_REF_ARRAY: {
+        const char *elem_name = noll_type_name(type.scalar);
         char nominal_name[128];
         if (type.elem_nominal >= 0){
-            const SymNominal *entry = sym_types_nominal(type.elem_nominal);
+            const NollNominal *entry = noll_types_nominal(type.elem_nominal);
             snprintf(nominal_name, sizeof(nominal_name), "%s", entry ? entry->name : "?");
             elem_name = nominal_name;
         }
         snprintf(buffer, capacity, "[%s; %zu]", elem_name, type.array_length);
         return;
     }
-    case SYM_TYPE_REF_NOMINAL: {
-        const SymNominal *entry = sym_types_nominal(type.nominal_id);
+    case NOLL_TYPE_REF_NOMINAL: {
+        const NollNominal *entry = noll_types_nominal(type.nominal_id);
         snprintf(buffer, capacity, "%s", entry ? entry->name : "?");
         return;
     }
-    case SYM_TYPE_REF_NULL:
+    case NOLL_TYPE_REF_NULL:
         snprintf(buffer, capacity, "null");
         return;
-    case SYM_TYPE_REF_FUNC: {
-        const SymFuncSig *sig = sym_types_func_signature(type.nominal_id);
+    case NOLL_TYPE_REF_FUNC: {
+        const NollFuncSig *sig = noll_types_func_signature(type.nominal_id);
         if (!sig){
             snprintf(buffer, capacity, "fn(?)");
             return;
@@ -213,23 +213,23 @@ void sym_type_ref_format(SymTypeRef type, char *buffer, size_t capacity){
         params[0] = '\0';
         for (size_t i = 0; i < sig->parameter_count; i++){
             char piece[96];
-            sym_type_ref_format(sig->parameters[i], piece, sizeof(piece));
+            noll_type_ref_format(sig->parameters[i], piece, sizeof(piece));
             int written = snprintf(params + used, sizeof(params) - used, "%s%s", i ? ", " : "", piece);
             if (written < 0 || (size_t)written >= sizeof(params) - used)
                 break;
             used += (size_t)written;
         }
         char return_name[96];
-        sym_type_ref_format(sig->return_type, return_name, sizeof(return_name));
+        noll_type_ref_format(sig->return_type, return_name, sizeof(return_name));
         snprintf(buffer, capacity, "%sfn(%s) -> %s", sig->is_extern ? "extern \"C\" " : "", params, return_name);
         return;
     }
     }
 }
-static SymFuncSig *func_sigs = NULL;
+static NollFuncSig *func_sigs = NULL;
 static size_t func_sig_count = 0;
 static size_t func_sig_capacity = 0;
-static SymNominal *nominal_registry = NULL;
+static NollNominal *nominal_registry = NULL;
 static size_t nominal_count = 0;
 static size_t nominal_capacity = 0;
 static char *dup_name_range(const char *name, size_t length){
@@ -240,7 +240,7 @@ static char *dup_name_range(const char *name, size_t length){
     copy[length] = '\0';
     return copy;
 }
-void sym_types_reset(void){
+void noll_types_reset(void){
     for (size_t i = 0; i < func_sig_count; i++)
         free(func_sigs[i].parameters);
     free(func_sigs);
@@ -260,7 +260,7 @@ void sym_types_reset(void){
     nominal_count = 0;
     nominal_capacity = 0;
 }
-int sym_types_find(const char *name, size_t length){
+int noll_types_find(const char *name, size_t length){
     if (!name)
         return -1;
     for (size_t i = 0; i < nominal_count; i++){
@@ -269,35 +269,35 @@ int sym_types_find(const char *name, size_t length){
     }
     return -1;
 }
-int sym_types_find_or_create(const char *name, size_t length){
-    int existing = sym_types_find(name, length);
+int noll_types_find_or_create(const char *name, size_t length){
+    int existing = noll_types_find(name, length);
     if (existing >= 0)
         return existing;
     if (nominal_count == nominal_capacity){
         size_t next = nominal_capacity ? nominal_capacity * 2 : 16;
-        SymNominal *items = realloc(nominal_registry, next * sizeof(*items));
+        NollNominal *items = realloc(nominal_registry, next * sizeof(*items));
         if (!items)
             return -1;
         nominal_registry = items;
         nominal_capacity = next;
     }
-    SymNominal *entry = &nominal_registry[nominal_count];
+    NollNominal *entry = &nominal_registry[nominal_count];
     memset(entry, 0, sizeof(*entry));
     entry->name = dup_name_range(name, length);
     if (!entry->name)
         return -1;
-    entry->underlying = SYM_TYPE_INVALID;
+    entry->underlying = NOLL_TYPE_INVALID;
     return (int)nominal_count++;
 }
-const SymNominal *sym_types_nominal(int id){
+const NollNominal *noll_types_nominal(int id){
     if (id < 0 || (size_t)id >= nominal_count)
         return NULL;
     return &nominal_registry[id];
 }
-int sym_types_define(int id, int is_union, int is_enum, SymType underlying, SymField *fields, size_t field_count){
+int noll_types_define(int id, int is_union, int is_enum, NollType underlying, NollField *fields, size_t field_count){
     if (id < 0 || (size_t)id >= nominal_count)
         return 0;
-    SymNominal *entry = &nominal_registry[id];
+    NollNominal *entry = &nominal_registry[id];
     if (entry->defined)
         entry->duplicate = 1;
     entry->defined = 1;
@@ -316,8 +316,8 @@ static size_t align_up(size_t value, size_t alignment){
         return value;
     return (value + alignment - 1) & ~(alignment - 1);
 }
-int sym_types_enum_tagged(int nominal_id){
-    const SymNominal *entry = sym_types_nominal(nominal_id);
+int noll_types_enum_tagged(int nominal_id){
+    const NollNominal *entry = noll_types_nominal(nominal_id);
     if (!entry || !entry->is_enum)
         return 0;
     for (size_t i = 0; i < entry->field_count; i++){
@@ -326,18 +326,18 @@ int sym_types_enum_tagged(int nominal_id){
     }
     return 0;
 }
-int sym_types_enum_payload_offset(int nominal_id, size_t variant_index, size_t payload_index, size_t *out_offset){
-    const SymNominal *entry = sym_types_nominal(nominal_id);
+int noll_types_enum_payload_offset(int nominal_id, size_t variant_index, size_t payload_index, size_t *out_offset){
+    const NollNominal *entry = noll_types_nominal(nominal_id);
     if (!entry || !entry->is_enum || variant_index >= entry->field_count || !out_offset)
         return 0;
-    const SymField *variant = &entry->fields[variant_index];
+    const NollField *variant = &entry->fields[variant_index];
     if (payload_index >= variant->payload_count)
         return 0;
     size_t offset = 8;
     for (size_t pi = 0; pi <= payload_index; pi++){
         size_t psize = 0;
         size_t palign = 1;
-        if (!sym_type_ref_size_align(variant->payload_types[pi], &psize, &palign))
+        if (!noll_type_ref_size_align(variant->payload_types[pi], &psize, &palign))
             return 0;
         offset = align_up(offset, palign);
         if (pi == payload_index){
@@ -348,10 +348,10 @@ int sym_types_enum_payload_offset(int nominal_id, size_t variant_index, size_t p
     }
     return 0;
 }
-int sym_types_layout(int id){
+int noll_types_layout(int id){
     if (id < 0 || (size_t)id >= nominal_count)
         return 0;
-    SymNominal *entry = &nominal_registry[id];
+    NollNominal *entry = &nominal_registry[id];
     if (!entry->defined)
         return 0;
     if (entry->layout_state == 2)
@@ -366,8 +366,8 @@ int sym_types_layout(int id){
                 tagged = 1;
         }
         if (!tagged){
-            entry->size = sym_type_size(entry->underlying);
-            entry->alignment = sym_type_alignment(entry->underlying);
+            entry->size = noll_type_size(entry->underlying);
+            entry->alignment = noll_type_alignment(entry->underlying);
             if (!entry->size){
                 entry->layout_state = 3;
                 return 0;
@@ -382,7 +382,7 @@ int sym_types_layout(int id){
             for (size_t pi = 0; pi < entry->fields[vi].payload_count; pi++){
                 size_t psize = 0;
                 size_t palign = 1;
-                if (!sym_type_ref_size_align(entry->fields[vi].payload_types[pi], &psize, &palign)){
+                if (!noll_type_ref_size_align(entry->fields[vi].payload_types[pi], &psize, &palign)){
                     entry->layout_state = 3;
                     return 0;
                 }
@@ -404,7 +404,7 @@ int sym_types_layout(int id){
     for (size_t i = 0; i < entry->field_count; i++){
         size_t field_size = 0;
         size_t field_align = 1;
-        if (!sym_type_ref_size_align(entry->fields[i].type, &field_size, &field_align)){
+        if (!noll_type_ref_size_align(entry->fields[i].type, &field_size, &field_align)){
             entry->layout_state = 3;
             return 0;
         }
@@ -425,23 +425,23 @@ int sym_types_layout(int id){
     entry->layout_state = 2;
     return 1;
 }
-int sym_type_ref_size_align(SymTypeRef type, size_t *size, size_t *alignment){
+int noll_type_ref_size_align(NollTypeRef type, size_t *size, size_t *alignment){
     switch (type.kind){
-    case SYM_TYPE_REF_SCALAR:
-        *size = sym_type_size(type.scalar);
-        *alignment = sym_type_alignment(type.scalar);
+    case NOLL_TYPE_REF_SCALAR:
+        *size = noll_type_size(type.scalar);
+        *alignment = noll_type_alignment(type.scalar);
         return *size > 0;
-    case SYM_TYPE_REF_POINTER:
+    case NOLL_TYPE_REF_POINTER:
         *size = 8;
         *alignment = 8;
         return 1;
-    case SYM_TYPE_REF_ARRAY: {
+    case NOLL_TYPE_REF_ARRAY: {
         size_t elem_size = 0;
         size_t elem_align = 1;
-        SymTypeRef elem = type.elem_nominal >= 0
-            ? sym_type_ref_nominal(type.elem_nominal)
-            : sym_type_ref_scalar(type.scalar);
-        if (!sym_type_ref_size_align(elem, &elem_size, &elem_align))
+        NollTypeRef elem = type.elem_nominal >= 0
+            ? noll_type_ref_nominal(type.elem_nominal)
+            : noll_type_ref_scalar(type.scalar);
+        if (!noll_type_ref_size_align(elem, &elem_size, &elem_align))
             return 0;
         if (elem_size && type.array_length > SIZE_MAX / elem_size)
             return 0;
@@ -449,18 +449,18 @@ int sym_type_ref_size_align(SymTypeRef type, size_t *size, size_t *alignment){
         *alignment = elem_align;
         return 1;
     }
-    case SYM_TYPE_REF_NULL:
+    case NOLL_TYPE_REF_NULL:
         *size = 8;
         *alignment = 8;
         return 1;
-    case SYM_TYPE_REF_FUNC:
+    case NOLL_TYPE_REF_FUNC:
         *size = 8;
         *alignment = 8;
         return 1;
-    case SYM_TYPE_REF_NOMINAL: {
-        if (!sym_types_layout(type.nominal_id))
+    case NOLL_TYPE_REF_NOMINAL: {
+        if (!noll_types_layout(type.nominal_id))
             return 0;
-        const SymNominal *entry = sym_types_nominal(type.nominal_id);
+        const NollNominal *entry = noll_types_nominal(type.nominal_id);
         *size = entry->size;
         *alignment = entry->alignment;
         return 1;
@@ -468,8 +468,8 @@ int sym_type_ref_size_align(SymTypeRef type, size_t *size, size_t *alignment){
     }
     return 0;
 }
-const SymField *sym_types_field(int nominal_id, const char *name, size_t length){
-    const SymNominal *entry = sym_types_nominal(nominal_id);
+const NollField *noll_types_field(int nominal_id, const char *name, size_t length){
+    const NollNominal *entry = noll_types_nominal(nominal_id);
     if (!entry)
         return NULL;
     for (size_t i = 0; i < entry->field_count; i++){
@@ -478,60 +478,60 @@ const SymField *sym_types_field(int nominal_id, const char *name, size_t length)
     }
     return NULL;
 }
-SymTypeRef sym_type_ref_nominal(int nominal_id){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_nominal(int nominal_id){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_NOMINAL;
-    ref.scalar = SYM_TYPE_INVALID;
+    ref.kind = NOLL_TYPE_REF_NOMINAL;
+    ref.scalar = NOLL_TYPE_INVALID;
     ref.nominal_id = nominal_id;
     ref.pointee_nominal = -1;
     ref.elem_nominal = -1;
     return ref;
 }
-SymTypeRef sym_type_ref_pointer_nominal(int nominal_id, int pointee_const){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_pointer_nominal(int nominal_id, int pointee_const){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_POINTER;
-    ref.scalar = SYM_TYPE_INVALID;
+    ref.kind = NOLL_TYPE_REF_POINTER;
+    ref.scalar = NOLL_TYPE_INVALID;
     ref.pointee_const = pointee_const ? 1 : 0;
     ref.nominal_id = -1;
     ref.pointee_nominal = nominal_id;
     ref.elem_nominal = -1;
     return ref;
 }
-SymTypeRef sym_type_ref_array_nominal(int nominal_id, size_t length){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_array_nominal(int nominal_id, size_t length){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_ARRAY;
-    ref.scalar = SYM_TYPE_INVALID;
+    ref.kind = NOLL_TYPE_REF_ARRAY;
+    ref.scalar = NOLL_TYPE_INVALID;
     ref.array_length = length;
     ref.nominal_id = -1;
     ref.pointee_nominal = -1;
     ref.elem_nominal = nominal_id;
     return ref;
 }
-SymTypeRef sym_type_ref_func(int signature_id){
-    SymTypeRef ref;
+NollTypeRef noll_type_ref_func(int signature_id){
+    NollTypeRef ref;
     memset(&ref, 0, sizeof(ref));
-    ref.kind = SYM_TYPE_REF_FUNC;
+    ref.kind = NOLL_TYPE_REF_FUNC;
     ref.nominal_id = signature_id;
     return ref;
 }
-static int func_sig_equal(const SymFuncSig *a, const SymFuncSig *b){
+static int func_sig_equal(const NollFuncSig *a, const NollFuncSig *b){
     if (a->is_extern != b->is_extern || a->parameter_count != b->parameter_count)
         return 0;
-    if (!sym_type_ref_equal(a->return_type, b->return_type))
+    if (!noll_type_ref_equal(a->return_type, b->return_type))
         return 0;
     for (size_t i = 0; i < a->parameter_count; i++){
-        if (!sym_type_ref_equal(a->parameters[i], b->parameters[i]))
+        if (!noll_type_ref_equal(a->parameters[i], b->parameters[i]))
             return 0;
     }
     return 1;
 }
-int sym_types_func_register(const SymTypeRef *parameters, size_t count, SymTypeRef return_type, int is_extern){
-    SymFuncSig candidate;
+int noll_types_func_register(const NollTypeRef *parameters, size_t count, NollTypeRef return_type, int is_extern){
+    NollFuncSig candidate;
     memset(&candidate, 0, sizeof(candidate));
-    candidate.parameters = parameters ? (SymTypeRef *)parameters : NULL;
+    candidate.parameters = parameters ? (NollTypeRef *)parameters : NULL;
     candidate.parameter_count = count;
     candidate.return_type = return_type;
     candidate.is_extern = is_extern ? 1 : 0;
@@ -542,13 +542,13 @@ int sym_types_func_register(const SymTypeRef *parameters, size_t count, SymTypeR
     }
     if (func_sig_count == func_sig_capacity){
         size_t next = func_sig_capacity ? func_sig_capacity * 2 : 16;
-        SymFuncSig *items = realloc(func_sigs, next * sizeof(*items));
+        NollFuncSig *items = realloc(func_sigs, next * sizeof(*items));
         if (!items)
             return -1;
         func_sigs = items;
         func_sig_capacity = next;
     }
-    SymFuncSig *entry = &func_sigs[func_sig_count];
+    NollFuncSig *entry = &func_sigs[func_sig_count];
     memset(entry, 0, sizeof(*entry));
     if (count){
         entry->parameters = malloc(count * sizeof(*entry->parameters));
@@ -561,7 +561,7 @@ int sym_types_func_register(const SymTypeRef *parameters, size_t count, SymTypeR
     entry->is_extern = is_extern ? 1 : 0;
     return (int)func_sig_count++;
 }
-const SymFuncSig *sym_types_func_signature(int signature_id){
+const NollFuncSig *noll_types_func_signature(int signature_id){
     if (signature_id < 0 || (size_t)signature_id >= func_sig_count)
         return NULL;
     return &func_sigs[signature_id];
@@ -570,21 +570,21 @@ const SymFuncSig *sym_types_func_signature(int signature_id){
 static int class_merge(int a, int b){
     if (a == b)
         return a;
-    if (a == SYM_CLASS_NO_CLASS)
+    if (a == NOLL_CLASS_NO_CLASS)
         return b;
-    if (b == SYM_CLASS_NO_CLASS)
+    if (b == NOLL_CLASS_NO_CLASS)
         return a;
-    if (a == SYM_CLASS_MEMORY || b == SYM_CLASS_MEMORY)
-        return SYM_CLASS_MEMORY;
-    if (a == SYM_CLASS_INTEGER || b == SYM_CLASS_INTEGER)
-        return SYM_CLASS_INTEGER;
-    if (a == SYM_CLASS_SSEUP || b == SYM_CLASS_SSEUP)
-        return SYM_CLASS_SSEUP;
-    return SYM_CLASS_SSE;
+    if (a == NOLL_CLASS_MEMORY || b == NOLL_CLASS_MEMORY)
+        return NOLL_CLASS_MEMORY;
+    if (a == NOLL_CLASS_INTEGER || b == NOLL_CLASS_INTEGER)
+        return NOLL_CLASS_INTEGER;
+    if (a == NOLL_CLASS_SSEUP || b == NOLL_CLASS_SSEUP)
+        return NOLL_CLASS_SSEUP;
+    return NOLL_CLASS_SSE;
 }
-static int classify_at_offset(SymTypeRef type, size_t base_offset, int classes[2], size_t size_hint);
-static int classify_scalar_at(SymType scalar, size_t offset, size_t size, int classes[2]){
-    int cls = sym_type_is_float(scalar) ? SYM_CLASS_SSE : SYM_CLASS_INTEGER;
+static int classify_at_offset(NollTypeRef type, size_t base_offset, int classes[2], size_t size_hint);
+static int classify_scalar_at(NollType scalar, size_t offset, size_t size, int classes[2]){
+    int cls = noll_type_is_float(scalar) ? NOLL_CLASS_SSE : NOLL_CLASS_INTEGER;
     size_t first = offset / 8;
     size_t last = (offset + size - 1) / 8;
     if (first > 1)
@@ -594,23 +594,23 @@ static int classify_scalar_at(SymType scalar, size_t offset, size_t size, int cl
         classes[last] = class_merge(classes[last], cls);
     return 1;
 }
-static int classify_at_offset(SymTypeRef type, size_t base_offset, int classes[2], size_t size_hint){
+static int classify_at_offset(NollTypeRef type, size_t base_offset, int classes[2], size_t size_hint){
     (void)size_hint;
     switch (type.kind){
-    case SYM_TYPE_REF_SCALAR:
-        return classify_scalar_at(type.scalar, base_offset, sym_type_size(type.scalar), classes);
-    case SYM_TYPE_REF_POINTER:
-        return classify_scalar_at(SYM_TYPE_I64, base_offset, 8, classes);
-    case SYM_TYPE_REF_NULL:
-    case SYM_TYPE_REF_FUNC:
-        return classify_scalar_at(SYM_TYPE_I64, base_offset, 8, classes);
-    case SYM_TYPE_REF_ARRAY: {
+    case NOLL_TYPE_REF_SCALAR:
+        return classify_scalar_at(type.scalar, base_offset, noll_type_size(type.scalar), classes);
+    case NOLL_TYPE_REF_POINTER:
+        return classify_scalar_at(NOLL_TYPE_I64, base_offset, 8, classes);
+    case NOLL_TYPE_REF_NULL:
+    case NOLL_TYPE_REF_FUNC:
+        return classify_scalar_at(NOLL_TYPE_I64, base_offset, 8, classes);
+    case NOLL_TYPE_REF_ARRAY: {
         size_t elem_size = 0;
         size_t elem_align = 1;
-        SymTypeRef elem = type.elem_nominal >= 0
-            ? sym_type_ref_nominal(type.elem_nominal)
-            : sym_type_ref_scalar(type.scalar);
-        if (!sym_type_ref_size_align(elem, &elem_size, &elem_align) || !elem_size)
+        NollTypeRef elem = type.elem_nominal >= 0
+            ? noll_type_ref_nominal(type.elem_nominal)
+            : noll_type_ref_scalar(type.scalar);
+        if (!noll_type_ref_size_align(elem, &elem_size, &elem_align) || !elem_size)
             return 0;
         size_t elem_stride = elem_size;
         /* Stride is the element size rounded up to its alignment
@@ -622,19 +622,19 @@ static int classify_at_offset(SymTypeRef type, size_t base_offset, int classes[2
         }
         return 1;
     }
-    case SYM_TYPE_REF_NOMINAL: {
-        const SymNominal *entry = sym_types_nominal(type.nominal_id);
-        if (!entry || !sym_types_layout(type.nominal_id))
+    case NOLL_TYPE_REF_NOMINAL: {
+        const NollNominal *entry = noll_types_nominal(type.nominal_id);
+        if (!entry || !noll_types_layout(type.nominal_id))
             return 0;
         if (entry->is_enum){
-            if (!sym_types_enum_tagged(type.nominal_id))
-                return classify_scalar_at(entry->underlying, base_offset, sym_type_size(entry->underlying), classes);
-            if (!classify_scalar_at(SYM_TYPE_I64, base_offset, 8, classes))
+            if (!noll_types_enum_tagged(type.nominal_id))
+                return classify_scalar_at(entry->underlying, base_offset, noll_type_size(entry->underlying), classes);
+            if (!classify_scalar_at(NOLL_TYPE_I64, base_offset, 8, classes))
                 return 0;
             for (size_t vi = 0; vi < entry->field_count; vi++){
                 for (size_t pi = 0; pi < entry->fields[vi].payload_count; pi++){
                     size_t poff = 0;
-                    if (!sym_types_enum_payload_offset(type.nominal_id, vi, pi, &poff))
+                    if (!noll_types_enum_payload_offset(type.nominal_id, vi, pi, &poff))
                         return 0;
                     if (!classify_at_offset(entry->fields[vi].payload_types[pi], base_offset + poff, classes, 0))
                         return 0;
@@ -651,37 +651,37 @@ static int classify_at_offset(SymTypeRef type, size_t base_offset, int classes[2
     }
     return 0;
 }
-int sym_types_classify(SymTypeRef type, SymAggClass *out){
+int noll_types_classify(NollTypeRef type, NollAggClass *out){
     size_t size = 0;
     size_t alignment = 0;
     out->memory = 1;
-    out->classes[0] = SYM_CLASS_MEMORY;
-    out->classes[1] = SYM_CLASS_MEMORY;
-    if (!sym_type_ref_size_align(type, &size, &alignment))
+    out->classes[0] = NOLL_CLASS_MEMORY;
+    out->classes[1] = NOLL_CLASS_MEMORY;
+    if (!noll_type_ref_size_align(type, &size, &alignment))
         return 0;
     /* Scalar and pointer types are not aggregates; callers only
      * classify aggregate refs (nominal/array). */
     if (size > 16)
         return 1;
-    int classes[2] = {SYM_CLASS_NO_CLASS, SYM_CLASS_NO_CLASS};
+    int classes[2] = {NOLL_CLASS_NO_CLASS, NOLL_CLASS_NO_CLASS};
     if (!classify_at_offset(type, 0, classes, size))
         return 0;
     /* Post-merger cleanup (System V AMD64 ABI, classification step):
      * any MEMORY eightbyte makes the whole argument MEMORY; an
      * SSEUP eightbyte not preceded by SSE does the same. */
     for (int i = 0; i < 2; i++){
-        if (classes[i] == SYM_CLASS_MEMORY)
+        if (classes[i] == NOLL_CLASS_MEMORY)
             return 1;
     }
-    if (classes[1] == SYM_CLASS_SSEUP && classes[0] != SYM_CLASS_SSE)
+    if (classes[1] == NOLL_CLASS_SSEUP && classes[0] != NOLL_CLASS_SSE)
         return 1;
-    if (classes[0] == SYM_CLASS_SSEUP)
+    if (classes[0] == NOLL_CLASS_SSEUP)
         return 1;
     /* An SSEUP second eightbyte after a non-SSE first eightbyte is
      * demoted to SSE (only reachable with vector types, which this
      * language does not have; kept for algorithm completeness). */
-    if (classes[1] == SYM_CLASS_SSEUP && classes[0] != SYM_CLASS_SSE)
-        classes[1] = SYM_CLASS_SSE;
+    if (classes[1] == NOLL_CLASS_SSEUP && classes[0] != NOLL_CLASS_SSE)
+        classes[1] = NOLL_CLASS_SSE;
     out->memory = 0;
     out->classes[0] = classes[0];
     out->classes[1] = classes[1];

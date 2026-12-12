@@ -31,8 +31,8 @@ typedef struct {
     char *name;
     char **parameters;
     size_t parameter_count;
-    SymTypeRef *parameter_types;
-    SymTypeRef return_type;
+    NollTypeRef *parameter_types;
+    NollTypeRef return_type;
     Stmt *body;
     const Environment *closure;
     int serial_id;
@@ -56,7 +56,7 @@ int environment_set(Environment *env, const char *name, double value);
 int environment_assign(Environment *env, const char *name, double value);
 int environment_get(const Environment *env, const char *name, double *value);
 int environment_set_function(Environment *env, const char *name, char *const *parameters, size_t parameter_count, const Stmt *body);
-int environment_set_function_typed(Environment *env, const char *name, char *const *parameters, const SymTypeRef *parameter_types, size_t parameter_count, SymTypeRef return_type, const Stmt *body);
+int environment_set_function_typed(Environment *env, const char *name, char *const *parameters, const NollTypeRef *parameter_types, size_t parameter_count, NollTypeRef return_type, const Stmt *body);
 int environment_set_ptr(Environment *env, const char *name, size_t address, int pointee_kind);
 int environment_assign_ptr(Environment *env, const char *name, size_t address);
 int environment_set_array(Environment *env, const char *name, int elem_kind, size_t length);
@@ -76,5 +76,5 @@ int environment_is_bool_var(const Environment *env, const char *name);
 const FunctionEntry *environment_get_function(const Environment *env, const char *name);
 const FunctionEntry *environment_get_function_by_serial(const Environment *env, int serial_id);
 int environment_function_value(const Environment *env, const char *name, double *value_out);
-int environment_set_extern_function(Environment *env, const char *name, char *const *parameters, const SymTypeRef *parameter_types, size_t parameter_count, SymTypeRef return_type);
+int environment_set_extern_function(Environment *env, const char *name, char *const *parameters, const NollTypeRef *parameter_types, size_t parameter_count, NollTypeRef return_type);
 #endif

@@ -1,4 +1,4 @@
-# sym IR binary format
+# NOLL IR binary format
 
 The binary format is the on-disk form of the IR described in
 `docs/ir-spec.md`. It is version 9, little-endian, and contains no C
@@ -10,7 +10,7 @@ always produces the same bytes, and a serialize–deserialize–serialize
 round trip preserves them exactly.
 
 The layout is a twelve-byte header followed by one record per function.
-The header is the four magic bytes `SYMI`, a `u32` version (currently
+The header is the four magic bytes `NOLL`, a `u32` version (currently
 `9`; older versions are rejected), and a `u32` function count. A
 module record ends with the string table (count, then each
 entry as a `u32` byte length plus raw bytes), added in v9 for

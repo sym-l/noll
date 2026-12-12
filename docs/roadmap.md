@@ -2,7 +2,7 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# sym transformation roadmap
+# NOLL transformation roadmap
 
 This roadmap records the order in which the transformation from
 the 1.0 mathematical language to a statically typed systems
@@ -21,7 +21,7 @@ The audit, this document set (`language-design.md`,
 `type-system.md`, `memory-model.md`, `modules.md`, `c-interop.md`,
 `compiler-architecture.md`, `migration.md`, `roadmap.md`), and the
 first implementation increment are in place. The increment
-delivers the built-in type vocabulary (`include/sym_types.h`, all
+delivers the built-in type vocabulary (`include/noll_types.h`, all
 widths recognized), annotation syntax for variables, parameters,
 and returns, the type checker (`src/typecheck.c`) integrated as a
 driver stage after name resolution, and native `i64` lowering:
@@ -33,7 +33,7 @@ code while legacy programs evaluate exactly as before. The IR
 binary format moved to version 2 to carry the kind flags.
 Acceptance: `tests/test_typed.c` (checker cases and
 three-interpreter agreement), typed native programs in the driver
-tests, and an `examples/typed_calculator.sym` program checked by
+tests, and an `examples/typed_calculator.noll` program checked by
 execution. Known limits, stated plainly: only `i64` and `f64`
 annotations lower (others are a located checker error); comparison
 results are still legacy numeric `1.0`/`0.0`; conversions are the
@@ -102,7 +102,7 @@ already matched — and the audit found and fixed a latent
 call-setup layout bug for calls with register-classified integer
 arguments plus stack arguments, which the eight-argument C test
 exercised for the first time. Acceptance: `tests/c_lib/` compiled
-with the system C compiler and linked into eleven sym programs
+with the system C compiler and linked into eleven NOLL programs
 covering zero-to-eight arguments, narrow returns, pointer
 mutation, filled arrays, `_Bool`, `f64`, pointer returns, null,
 and values live across calls. Variadics and aggregates remain
@@ -112,7 +112,7 @@ future work, rejected today.
 
 Add the allocation interface in the runtime (`alloc`/`free` over
 the C allocator, null on failure) and `std.memory` on top of it,
-which the extern machinery now makes callable from sym either
+which the extern machinery now makes callable from NOLL either
 way. The first file I/O examples follow from it.
 
 ## Done: structs, enums, unions, and native layout
@@ -129,16 +129,16 @@ word-sized in this increment (a documented deviation from C
 
 ## Done: System V aggregate ABI (Task 30)
 
-Eightbyte classification (`sym_types_classify`) with the ABI
+Eightbyte classification (`noll_types_classify`) with the ABI
 merge and cleanup rules, register allocation with
 whole-aggregate rollback to the stack, mixed INTEGER/SSE
 eightbytes, SSE return eightbytes through XMM0/XMM1, and
 MEMORY-class returns through the hidden structure-return
 pointer — all verified against a real C-compiled aggregate
-library (`tests/c_lib/sym_agg_lib.c`) covering nested structs,
+library (`tests/c_lib/noll_agg_lib.c`) covering nested structs,
 arrays in structs, padding-heavy layouts, unions, register
 exhaustion in both classes, multiple aggregate arguments, and
-values live across aggregate calls. Internal sym calls keep a
+values live across aggregate calls. Internal NOLL calls keep a
 separate pointer-based convention. There are no vector types,
 so SSEUP is implemented but never produced; structs containing
 `bool` fields are not yet passable to C (word-sized here,
@@ -151,8 +151,8 @@ First-class function pointers with explicit signatures
 top-level functions, indirect calls through variables,
 parameters, and returns, exact signature checking with the
 documented scalar-only convention relaxation, `extern "C"`
-function pointers in both directions (sym functions handed to C
-callbacks and C function pointers called from sym, aggregates
+function pointers in both directions (NOLL functions handed to C
+callbacks and C function pointers called from NOLL, aggregates
 included), and null function pointers compared against `null`.
 Nested capturing functions are not values — a code address
 carries no environment, and closures remain out of scope. All
@@ -168,7 +168,7 @@ literals, and immutable NUL-terminated string literals in static
 included), usable everywhere `*const char` is. Byte-exact
 loads/stores through char pointers and struct fields, explicit
 `to_char` conversion, and C interop through `puts`/`strlen`/
-`strcmp`-shaped declarations in both directions. Sym-owned
+`strcmp`-shaped declarations in both directions. NOLL-owned
 `char` variables and arrays keep the uniform word-slot model;
 mixing that view with byte pointer indexing into the same
 storage is documented as unsupported.
@@ -202,14 +202,14 @@ favor of matching.
 ## Done: modules and stdlib core (Task 36)
 
 File imports with cycle detection and statement splicing, plus
-a sym-written standard library in `std/`: `std.memory` (arena
+a noll-written standard library in `std/`: `std.memory` (arena
 allocator over `alloc`) and `std.string` (length/equality/copy
 helpers and `print_line` over libc `puts`). No visibility or
 namespace system yet — names share one scope by design for now.
 
 ## Done: dynamic collections (Task 37)
 
-`IntVec` and `StrBuf` in `std/vec.sym`, built on `alloc`/`free`
+`IntVec` and `StrBuf` in `std/vec.noll`, built on `alloc`/`free`
 with geometric growth. Indexing a pointer-typed struct field
 (`box.data[i]`) is now correct in IR lowering and in the AST
 evaluator — previously it indexed the field's own storage,
@@ -220,12 +220,12 @@ which corrupted the pointer field itself.
 `expr?` unwraps `Ok` payloads and propagates `Err` from the
 enclosing function across all execution paths, for any tagged
 enum pair following the `Ok`/`Err` one-payload convention.
-There are no generic result types by design; `examples/result.sym`
+There are no generic result types by design; `examples/result.noll`
 shows the pattern.
 
 ## Next: C library examples
 
-A sym program calling a libc function that takes a struct by
+A NOLL program calling a libc function that takes a struct by
 value through a real header-shaped declaration. Acceptance: the
 struct-taking libc call working end to end.
 
@@ -234,7 +234,7 @@ struct-taking libc call working end to end.
 Module declarations, imports with visibility, `-c` object output
 through the existing ELF writer, interface-derived rebuilds, and
 `std.io`, `std.string`, `std.memory`, and `std.file` written in
-sym on top of the runtime primitives. The `print`/`input` builtins
+NOLL on top of the runtime primitives. The `print`/`input` builtins
 are redesigned into typed library functions here, with the old
 spellings kept as deprecated aliases until the migration document
 says otherwise. Acceptance: the example applications from the

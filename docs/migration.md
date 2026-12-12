@@ -2,9 +2,9 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# Migrating from sym 1.0 to the typed language
+# Migrating from NOLL 1.0 to the typed language
 
-sym 1.0 is a mathematical language with one numeric type. The
+NOLL 1.0 is a mathematical language with one numeric type. The
 transformed language is a statically typed systems language, and
 the two are not source-compatible in general. This document is the
 complete list of what changes, what keeps working during the
@@ -78,14 +78,14 @@ integer `a.b` field access keeps working unchanged throughout.
 
 Still open, by design decision rather than omission: nested
 functions and captures keep their static-link semantics (they
-coexist with function pointers; `examples/captures.sym` remains
+coexist with function pointers; `examples/captures.noll` remains
 valid and unchanged), and conversions stay spelled `to_i64`/
 `to_f64`/`to_char`/etc. rather than a cast operator — see the
 roadmap's deferred decisions.
 
 ## Keeping the mathematics
 
-The numerical and symbolic features that defined sym 1.0 do not
+The numerical and symbolic features that defined NOLL 1.0 do not
 disappear; they move. `sin`, `cos`, `sqrt`, `pow`, and the other
 math builtins become ordinary `std.math` functions over `f64`
 (and `f32` when lowered), callable through the same extern/runtime

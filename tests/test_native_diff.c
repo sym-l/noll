@@ -21,7 +21,7 @@
 #include "mir_lower.h"
 #include "mir_interpreter.h"
 #include "driver.h"
-#include "../runtime/sym_runtime.c"
+#include "../runtime/noll_runtime.c"
 
 typedef struct {
     uint32_t state;
@@ -177,7 +177,7 @@ static int run_command_status(const char *command){
 static void save_failure(const char *source, unsigned seed, int iteration, const char *detail){
     char path[512];
     char name[128];
-    snprintf(name, sizeof(name), "sym_native_fail_%u_%d.sym", seed, iteration);
+    snprintf(name, sizeof(name), "noll_native_fail_%u_%d.noll", seed, iteration);
     tmp_path(path, sizeof(path), name);
     FILE *file = fopen(path, "wb");
     if (file){
@@ -191,25 +191,25 @@ static int native_run_source(const char *source, unsigned seed, int iteration, d
     char exe_path[1024];
     char capture_path[512];
     char name[128];
-    snprintf(name, sizeof(name), "sym_native_%u_%d.sym", seed, iteration);
+    snprintf(name, sizeof(name), "noll_native_%u_%d.noll", seed, iteration);
     tmp_path(src_path, sizeof(src_path), name);
     snprintf(exe_path, sizeof(exe_path), "%s.exe", src_path);
-    tmp_path(capture_path, sizeof(capture_path), "sym_native_out.txt");
+    tmp_path(capture_path, sizeof(capture_path), "noll_native_out.txt");
     FILE *file = fopen(src_path, "wb");
     if (!file)
         return 0;
     fputs(source, file);
     fclose(file);
-    SymDriverOptions options;
+    NollDriverOptions options;
     memset(&options, 0, sizeof(options));
     options.optimize = 1;
     options.input_path = src_path;
     options.output_path = exe_path;
-    SymDriverDiagnostic diag;
-    SymDriverStatus status = sym_driver_compile(&options, &diag);
-    if (status != SYM_DRIVER_OK){
+    NollDriverDiagnostic diag;
+    NollDriverStatus status = noll_driver_compile(&options, &diag);
+    if (status != NOLL_DRIVER_OK){
         char detail[256];
-        snprintf(detail, sizeof(detail), "compile failed stage=%s status=%d msg=%s", sym_driver_stage_string(diag.stage), (int)status, diag.message ? diag.message : "?");
+        snprintf(detail, sizeof(detail), "compile failed stage=%s status=%d msg=%s", noll_driver_stage_string(diag.stage), (int)status, diag.message ? diag.message : "?");
         save_failure(source, seed, iteration, detail);
         return 0;
     }
@@ -329,20 +329,20 @@ static void test_corpus(void){
 static void test_escaping_closure_rejected(void){
     char src_path[512];
     char exe_path[1024];
-    tmp_path(src_path, sizeof(src_path), "sym_native_escape.sym");
+    tmp_path(src_path, sizeof(src_path), "noll_native_escape.noll");
     snprintf(exe_path, sizeof(exe_path), "%s.exe", src_path);
     FILE *file = fopen(src_path, "wb");
     assert(file != NULL);
     fputs("{ fn make() { let c = 1; fn get() { return c } return get } make() }", file);
     fclose(file);
-    SymDriverOptions options;
+    NollDriverOptions options;
     memset(&options, 0, sizeof(options));
     options.optimize = 1;
     options.input_path = src_path;
     options.output_path = exe_path;
-    SymDriverDiagnostic diag;
-    SymDriverStatus status = sym_driver_compile(&options, &diag);
-    assert(status != SYM_DRIVER_OK);
+    NollDriverDiagnostic diag;
+    NollDriverStatus status = noll_driver_compile(&options, &diag);
+    assert(status != NOLL_DRIVER_OK);
     remove(src_path);
 }
 static void test_semantic_divergence(void){
@@ -354,11 +354,11 @@ static void test_semantic_divergence(void){
     assert(native_run_source("{ 1 / 0 }", 777u, 0, &native));
     assert(isinf(native));
     assert(isnan(sqrt(-1.0)));
-    assert(isnan(sym_sqrt(-1.0)));
+    assert(isnan(noll_sqrt(-1.0)));
 }
 static void test_randomized(void){
-    const char *seed_text = getenv("SYM_NATIVE_DIFF_SEED");
-    const char *count_text = getenv("SYM_NATIVE_DIFF_COUNT");
+    const char *seed_text = getenv("NOLL_NATIVE_DIFF_SEED");
+    const char *count_text = getenv("NOLL_NATIVE_DIFF_COUNT");
     unsigned seed = seed_text ? (unsigned)strtoul(seed_text, NULL, 10) : 987654321u;
     int count = count_text ? atoi(count_text) : 40;
     if (count < 0)

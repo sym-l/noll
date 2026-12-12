@@ -176,7 +176,7 @@ IrSerializeStatus ir_serialize(const IrModule *module, unsigned char **out_data,
     Writer writer;
     memset(&writer, 0, sizeof(writer));
     writer.status = IR_SER_OK;
-    writer_bytes(&writer, "SYMI", 4);
+    writer_bytes(&writer, "NOLL", 4);
     writer_u32(&writer, IR_FORMAT_VERSION);
     writer_count(&writer, module->function_count);
     for (size_t i = 0; writer.status == IR_SER_OK && i < module->function_count; i++)
@@ -451,7 +451,7 @@ IrSerializeStatus ir_deserialize(const unsigned char *data, size_t size, IrModul
         return IR_SER_INVALID_BUFFER;
     if (size < 4)
         return IR_SER_INVALID_DATA;
-    if (memcmp(data, "SYMI", 4) != 0)
+    if (memcmp(data, "NOLL", 4) != 0)
         return IR_SER_INVALID_DATA;
     if (size < 8)
         return IR_SER_INVALID_DATA;

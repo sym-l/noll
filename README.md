@@ -1,8 +1,9 @@
-# sym
+# NOLL
 
-sym is a small, statically typed systems programming language
-written in C11 with no dependencies beyond the C standard
-library, libm, and (for the native backend) the system linker.
+NOLL is an experimental, statically typed systems programming
+language with a native x86-64 compiler written in C11. It has no
+dependencies beyond the C standard library, libm, and (for the
+native backend) the system linker.
 It started as a small mathematical language (that dialect still
 compiles and runs unchanged) and has grown into a general
 purpose language with a genuine type system: integer widths
@@ -10,7 +11,7 @@ purpose language with a genuine type system: integer widths
 `*const T`), fixed-size arrays, nominal structs/unions/enums
 with C-compatible layout, payload enums with `match`, function
 pointers, immutable string literals, heap allocation
-(`alloc`/`free`), file imports, and a sym-written standard
+(`alloc`/`free`), file imports, and a noll-written standard
 library in `std/` (`std.memory` arena allocation,
 `std.string`, `std.vec` growable collections).
 
@@ -47,9 +48,9 @@ pointer types, and C callbacks work in both directions.
 Heap allocation is explicit: `alloc` returns a `*u8` raw
 pointer and `free` releases it. Programs are built from files
 with `import "path";`, and `std/` contains a small library
-written in sym itself (arena allocation in `std/memory.sym`,
-string helpers in `std/string.sym`, growable `IntVec` and
-`StrBuf` in `std/vec.sym`). A top-level `fn main() -> i32`
+written in NOLL itself (arena allocation in `std/memory.noll`,
+string helpers in `std/string.noll`, growable `IntVec` and
+`StrBuf` in `std/vec.noll`). A top-level `fn main() -> i32`
 compiles to an executable whose exit status is the return
 value, while a program without one prints the value of its
 top-level block, as 1.0 programs always did.
@@ -61,9 +62,9 @@ lists what changed for annotated code, and `docs/roadmap.md`
 tracks what is planned. The design documents in `docs/` are
 where the details live; this README is a summary.
 
-## What sym is intended to do
+## What NOLL is intended to do
 
-sym programs are blocks of statements. There is no garbage
+NOLL programs are blocks of statements. There is no garbage
 collector and no hidden allocation: heap memory comes from
 `alloc` and goes back with `free`, string literals are
 immutable bytes in read-only storage, and there are no
@@ -78,7 +79,7 @@ interval hull, and the selector refuses operand combinations
 it cannot encode instead of guessing. When two layers
 disagree, the differential tests are meant to catch it first.
 
-## Building sym
+## Building NOLL
 
 The build system is a single-file builder, `nob.c`, in the style
 where the builder is itself compiled from C:
@@ -99,17 +100,16 @@ make install PREFIX=$HOME/.local   # user-owned alternative, no sudo needed
 With a `$HOME/.local` install, make sure `~/.local/bin` is in your
 `PATH` (most desktop Linux setups already include it).
 
-This copies `sym` and `symc` to `$PREFIX/bin` and
-`libsymruntime.a` to `$PREFIX/lib`; the driver finds the runtime
+This copies `noll` to `$PREFIX/bin` and
+`libnollruntime.a` to `$PREFIX/lib`; the driver finds the runtime
 archive next to the executable or in the sibling `lib` directory,
 so installed binaries work from any working directory. Without
-installing, run `build/symc` from the repository root, where it
-finds `build/libsymruntime.a` directly. `SYM_RUNTIME_LIB` can
+installing, run `build/noll` from the repository root, where it
+finds `build/libnollruntime.a` directly. `NOLL_RUNTIME_LIB` can
 point the driver at a runtime archive in a nonstandard location.
 
-`./nob` builds the compiler (`build/sym`, also copied to
-`build/symc`), the runtime static library (`build/libsymruntime.a`,
-compiled from `runtime/sym_runtime.c` with the same C compiler and
+`./nob` builds the compiler (`build/noll`), the runtime static library (`build/libnollruntime.a`,
+compiled from `runtime/noll_runtime.c` with the same C compiler and
 archived with `ar`), and the test binaries when `-t` is given. The
 builder needs a working C11 compiler and `ar`. Building the
 runtime from a clean checkout needs nothing else; linking a native
@@ -138,19 +138,19 @@ With no arguments it starts the REPL. With any argument it acts as
 the compiler:
 
 ```
-Usage: symc [options] input.sym [-o output]
-       symc -c input.sym [-o output.o]
-       symc --version
-       symc --help
+Usage: noll [options] input.noll [-o output]
+       noll -c input.noll [-o output.o]
+       noll --version
+       noll --help
 ```
 
-`symc --version` prints `symc 1.0.0`. A normal compilation takes a
-`.sym` source file and produces a native Linux x86-64 executable
+`noll --version` prints `noll 1.0.0`. A normal compilation takes a
+`.noll` source file and produces a native Linux x86-64 executable
 that prints the program's result:
 
 ```sh
-printf '{ let x = 10; let y = 20; x + y * 2 }\n' > example.sym
-./build/symc example.sym -o example
+printf '{ let x = 10; let y = 20; x + y * 2 }\n' > example.noll
+./build/noll example.noll -o example
 ./example
 # 50
 ```
@@ -159,12 +159,12 @@ With `-c` it stops after the ELF object stage and writes a
 relocatable object instead of linking:
 
 ```sh
-./build/symc -c example.sym -o example.o
+./build/noll -c example.noll -o example.o
 readelf -h example.o
 ```
 
 Compilation failures are reported as
-`symc: error: <stage>: <message> at line <n>, column <m>` on
+`noll: error: <stage>: <message> at line <n>, column <m>` on
 stderr with a nonzero exit status. The stages are named after the
 pipeline steps below (parse, semantic, ir-lower, mir-lower,
 allocate, rewrite, select, frame, abi, emit, elf, link), so a
@@ -181,7 +181,7 @@ part of the language proper: `simplify(expr)` and
 derivative with respect to `x`:
 
 ```
-$ ./build/sym
+$ ./build/noll
 diff(x^2 + 3*x, x)
 2 * x + 3
 simplify(x + 0)
@@ -229,7 +229,7 @@ what makes mutual recursion work, at the price that a call between
 two declarations of the same name resolves to the later one
 everywhere in that block.
 
-```sym
+```noll
 { fn square(x) { return x * x }
   let total = 0
   let i = 1
@@ -256,7 +256,7 @@ the frontend in native code by the same scoping rules, because
 there is no way to write an escaping closure in the source
 language in the first place.
 
-```sym
+```noll
 { let c = 0
   fn inc() { c = c + 1; return c }
   inc(); inc(); c = 10; inc() }
@@ -275,7 +275,7 @@ when input is exhausted or unparseable; native code returns 0 in
 that case, like the other IEEE divergences below). With those two,
 an interactive calculator is a few lines: read an operation code
 and two numbers with `input()`, compute with `calc`, and `print`
-the result — see `examples/interactive_calculator.sym`.
+the result — see `examples/interactive_calculator.noll`.
 
 The builtins are the single-argument math functions `sin`, `cos`,
 `tan`, `asin`, `acos`, `atan`, `sqrt`, `abs`, `log`, `log10`,
@@ -397,7 +397,7 @@ variables. A value defined on only one branch is not defined
 after the merge, and the validator says so even though unreachable
 instructions are tolerated, which is what lets an implicit return
 after an explicit one survive lowering. The IR has a versioned
-binary serialization format (`SYMI`, version 1, little-endian,
+binary serialization format (`NOLL`, version 1, little-endian,
 explicit widths, no raw structs) with a hardened reader: counts are
 bounded against the remaining input, strings are length-limited,
 trailing bytes are rejected, and the decoded module must pass the
@@ -429,7 +429,7 @@ named stack slots rather than registers, because slots are what
 variables actually are in this language and because merges between
 branches need somewhere for a value to survive. Arithmetic carries
 an explicit kind (integer or floating point): almost everything
-sym computes is a double, but comparisons produce an integer 0 or
+NOLL computes is a double, but comparisons produce an integer 0 or
 1, and MIR keeps that visible with an explicit conversion back to
 float instead of pretending comparisons return doubles. There are
 no phi nodes; a value that survives a merge either dominates the
@@ -530,7 +530,7 @@ for floating comparisons (correct because MIR values are always
 finite), conversions via cvttsd2si/cvtsi2sd, and logical
 normalization sequences instead of raw bitwise operations. Power
 has no native instruction, so it becomes an explicit helper call
-to `sym_pow`. Scratch registers for sequences that need one are
+to `noll_pow`. Scratch registers for sequences that need one are
 chosen per instruction from pool registers that cannot hold a live
 value at that point; there is no separate allocator at this stage.
 
@@ -563,7 +563,7 @@ write stack arguments, set the static link, and align rsp to 16
 bytes at the call; the return value is parked in a stack slot
 across the restore pops and only then moved into its destination.
 The call instruction carries the full caller-saved clobber list as
-metadata. Variadic calls are rejected as unsupported: sym has no
+metadata. Variadic calls are rejected as unsupported: NOLL has no
 variadic functions, and a real variadic call would additionally
 need the vector count in al and a register save area in the callee
 prologue.
@@ -607,9 +607,9 @@ order: `.text`, `.rodata`, `.rela.text`, `.symtab`, `.strtab`,
 serialized field by field in little-endian byte order with
 overflow-checked layout; no host struct is ever written raw.
 Symbols are the null symbol, section symbols, local functions
-(everything except `main`, because sym has no export surface
+(everything except `main`, because NOLL has no export surface
 beyond the entry point), the global `main` (renamed
-`sym_main_entry` when linking an executable, so the C shim can own
+`noll_main_entry` when linking an executable, so the C shim can own
 the real `main`), and undefined helper symbols in first-mention
 order. Relocations are the PC-relative forms with the standard
 −4 addend convention against function symbols, the `.rodata`
@@ -619,7 +619,7 @@ returning. See `docs/x86-backend.md` for the longer version.
 
 ## Runtime library
 
-`runtime/sym_runtime.c` exports `sym_`-prefixed wrappers for every
+`runtime/noll_runtime.c` exports `noll_`-prefixed wrappers for every
 builtin math function plus an ABI version constant. They are thin
 libm calls, which preserves libm's behavior for NaN, infinities,
 signed zero, overflow and errno. The interpreters, by contrast,
@@ -629,7 +629,7 @@ and is pinned by a dedicated divergence test rather than papered
 over. Native code has no error channel yet, so there is currently
 no way for a generated program to report a math error the way the
 interpreters do. The attribute that matters for linking is
-naming: selection references `sym_pow` and friends, never the bare
+naming: selection references `noll_pow` and friends, never the bare
 libm names, so an object that needs a missing helper fails at link
 or load time instead of silently binding to the system `pow`.
 
@@ -643,7 +643,7 @@ allocation, allocation rewriting, x86-64 instruction selection,
 stack frame construction, SysV ABI lowering, machine validation,
 machine-code emission, ELF object generation, and finally linking
 through the system compiler with a small generated shim and
-`libsymruntime.a`. Each stage is a separate module with its own
+`libnollruntime.a`. Each stage is a separate module with its own
 validator where that makes sense, and the driver only orchestrates
 them and translates their statuses into stage-tagged diagnostics.
 
@@ -667,8 +667,8 @@ end-to-end differential suite (`tests/test_native_diff.c`), which
 compiles the corpus and 40 seeded random programs to real
 executables and compares their printed results against all four
 interpreters. The randomized suites take seeds from the
-environment (`SYM_NATIVE_DIFF_SEED`, `SYM_NATIVE_DIFF_COUNT`, and
-the older `SYM_DIFF_SEED`/`SYM_DIFF_COUNT` for the interpreter
+environment (`NOLL_NATIVE_DIFF_SEED`, `NOLL_NATIVE_DIFF_COUNT`, and
+the older `NOLL_DIFF_SEED`/`NOLL_DIFF_COUNT` for the interpreter
 fuzzer), default to fixed seeds, and save failing programs to
 disk with the seed and iteration in the filename.
 
@@ -682,7 +682,7 @@ make -C tests test          # exit 0, all tests passed
 including `compiler driver tests passed`,
 `native randomized differential tests passed (seed=987654321 count=40)`,
 `native differential tests passed`, `x86 elf tests passed` and
-`sym runtime tests passed`. Native execution tests are guarded to
+`noll runtime tests passed`. Native execution tests are guarded to
 x86_64 Linux and are skipped elsewhere; everything else runs
 anywhere the C11 toolchain does.
 
@@ -702,14 +702,14 @@ in `runtime/` with its own Makefile, because it is linked into
 user programs and should not depend on compiler internals.
 `tests/` contains one test binary per module plus the
 differential and driver suites, and its Makefile is an
-alternative way to build them. `std/` holds the sym-written
-standard library (`memory.sym`, `string.sym`, `vec.sym`),
-imported with `import "std/memory.sym";` and similar paths, and
+alternative way to build them. `std/` holds the noll-written
+standard library (`memory.noll`, `string.noll`, `vec.noll`),
+imported with `import "std/memory.noll";` and similar paths, and
 `examples/` holds runnable programs for each feature area
 (pointers, arrays, structs, enums/unions, function pointers,
 strings, `alloc` arenas, imports, and `Result`/`?`). `docs/` contains the IR
 specification, the IR binary format description, the MIR design
-notes, and the x86 backend notes. `examples/main.sym` is a small
+notes, and the x86 backend notes. `examples/main.noll` is a small
 program that compiles and runs as shown there. `vendor/` contains
 the vendored linenoise used by the REPL.
 
@@ -750,10 +750,10 @@ calls of the same outer function.
 
 A few representation choices differ from C and are worth
 knowing about. `bool` fields and bool array elements are
-word-sized in sym storage (one byte in C), so a struct
+word-sized in NOLL storage (one byte in C), so a struct
 containing `bool` fields must not be passed to C yet.
 `[char; N]` arrays use the same word-slot stride as every
-other array inside sym-owned storage, so they are not C byte
+other array inside noll-owned storage, so they are not C byte
 arrays; string pointers, by contrast, are byte-exact
 everywhere. Indexing is unchecked, and dereferencing a
 dangling pointer is undefined behavior in native code (the
@@ -769,7 +769,7 @@ The allocator's interval hull is conservative and can spill more
 than a path-sensitive allocator would. Rewriting can fail with
 `NO_TEMP_REGISTER` when a pool is too small to stage the operands
 of one instruction. Frames are limited to a signed 32-bit
-immediate for the prologue subtraction. Variadic sym functions do
+immediate for the prologue subtraction. Variadic NOLL functions do
 not exist and calls to unknown variadic symbols are rejected.
 The emitter supports exactly the instruction forms the selector
 and ABI lowering produce; anything else is a structured error, not
@@ -782,7 +782,7 @@ driver's generated shim is what prints the program's result.
 The remaining large items are generic types (see
 `docs/roadmap.md`), a full SSA/mem2reg reconstruction once
 the typed rules are stable, namespace and visibility rules
-for imports, more of the standard library in sym (collections
+for imports, more of the standard library in NOLL (collections
 beyond `IntVec`/`StrBuf`), an ELF executable writer to drop
 the external linker dependency, and a runtime error channel
 so native error behavior can match the interpreters. None of those are started yet.
@@ -800,8 +800,8 @@ so native error behavior can match the interpreters. None of those are started y
 
 ## License
 
-sym is distributed under the BSD 2-Clause License. See `LICENSE`
+NOLL is distributed under the BSD 2-Clause License. See `LICENSE`
 for the full text. The runtime library is part of the same
 distribution and carries the same license.
 
-[![OpenRepos](https://img.shields.io/endpoint?url=https://openrepos.org/status/sym.openrepos.org.json&style=flat-square)](https://sym.openrepos.org/)
+[NOLL website](https://symlang.pages.dev/)

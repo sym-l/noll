@@ -1266,7 +1266,7 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
         }
         status = emit_mov(out_block, input, X86_MOVSD, destination, source1);
         if (status == X86_SELECT_OK){
-            X86Operand mask = mem_operand(X86_SLOT_NONE, -1, 128, MIR_VALUE_FLOAT, "__sym_sign_mask");
+            X86Operand mask = mem_operand(X86_SLOT_NONE, -1, 128, MIR_VALUE_FLOAT, "__noll_sign_mask");
             if (!mask.symbol)
                 return X86_SELECT_OUT_OF_MEMORY;
             status = emit_binary_reg(out_block, input, X86_XORPD, destination, mask);
@@ -1633,7 +1633,7 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
         instruction.operand_count = 1;
         instruction.function_id = -1;
         instruction.is_helper = 1;
-        instruction.symbol = copy_string("sym_pow");
+        instruction.symbol = copy_string("noll_pow");
         if (!instruction.symbol)
             return X86_SELECT_OUT_OF_MEMORY;
         instruction.arguments = malloc(2 * sizeof(*instruction.arguments));
@@ -1735,10 +1735,10 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
         instruction.is_helper = input->function_id == -1 && input->name && strcmp(input->name, "pow") == 0;
         if (input->function_id == -1 && input->name){
             size_t length = strlen(input->name);
-            instruction.symbol = malloc(length + 5);
+            instruction.symbol = malloc(length + 6);
             if (instruction.symbol){
-                memcpy(instruction.symbol, "sym_", 4);
-                memcpy(instruction.symbol + 4, input->name, length + 1);
+                memcpy(instruction.symbol, "noll_", 5);
+                memcpy(instruction.symbol + 5, input->name, length + 1);
             }
         } else {
             instruction.symbol = copy_string(input->name);

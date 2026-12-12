@@ -1,4 +1,4 @@
-# sym x86-64 backend
+# NOLL x86-64 backend
 
 The backend is a target model, a machine IR, instruction selection,
 stack frame layout, System V ABI lowering, and a machine-code
@@ -134,7 +134,7 @@ register it clobbers. After the call, the return register is parked
 in a stack slot below the outgoing area, the preserved registers
 are restored, and only then is the result moved into its allocated
 destination, so restoring rax or xmm0 can never lose the result.
-Variadic functions are not part of sym, and calls to unknown symbols
+Variadic functions are not part of NOLL, and calls to unknown symbols
 are rejected as unsupported rather than being given invented
 conventions, since a real variadic call would additionally need the
 vector register count in al and the register save area in the
@@ -173,7 +173,7 @@ and size computation is overflow-checked before a byte is written.
 Symbols are laid out deterministically: the null symbol, section
 symbols for .text and .rodata, local function symbols, then the
 global main symbol, then undefined external helpers in the order
-relocations first mention them. Nested sym functions are local
+relocations first mention them. Nested NOLL functions are local
 symbols because the language has no export surface beyond the main
 entry point. Relocations keep the PC-relative convention the
 emitter already used: internal calls resolve against the target
@@ -190,11 +190,11 @@ through their SysV entry points.
 
 The runtime library lives apart from the compiler in its own small
 source file and static archive, built with the system C compiler
-and ar, with no build-time dependency on the sym sources beyond the
-public header. Every math builtin becomes a sym_-prefixed wrapper
+and ar, with no build-time dependency on the NOLL sources beyond the
+public header. Every math builtin becomes a noll_-prefixed wrapper
 around the corresponding libm function, and instruction selection
 references exactly those names, so a generated object that calls
-pow actually references sym_pow and a missing runtime is detectable
+pow actually references noll_pow and a missing runtime is detectable
 at link or load time instead of silently binding to whatever pow
 the system library happens to export. The wrappers are deliberately
 thin: they preserve libm and IEEE behavior for NaN, infinities,
@@ -203,10 +203,10 @@ interpreters can disagree at the edges, because the interpreters
 report non-finite results as errors while generated code has no
 error channel yet and simply propagates the IEEE value. The header
 carries the ABI version so future runtime changes can be negotiated
-explicitly instead of by symbol accident. Linking a sym object
+explicitly instead of by symbol accident. Linking a NOLL object
 needs the runtime archive and libm, in that order. Input and
-output are part of the same interface: `sym_print` writes a value
-with a newline and returns it, and `sym_input` reads one double
+output are part of the same interface: `noll_print` writes a value
+with a newline and returns it, and `noll_input` reads one double
 from standard input, returning 0 when no number can be read; the
 interpreters instead report exhausted or unparseable input as a
 runtime error, which is the same documented divergence class as
@@ -222,20 +222,20 @@ machine IR, emits machine code, writes the ELF object, and finally
 links. Every stage failure stops the pipeline and is reported with
 the stage name and, where the parser or semantic analyzer knows it,
 the source line and column. The command line is deliberately small:
-an input .sym file, an optional -o output path, -c for object-only
+an input .noll file, an optional -o output path, -c for object-only
 output, -O and --no-optimize for the IR optimizer, dump flags for
 MIR, machine IR and emitted code, and --help/--version. Compiling
 to an executable links through the system C compiler with a tiny
-generated shim whose main prints the sym program's result; the
+generated shim whose main prints the NOLL program's result; the
 shim's source is written next to the output during the link and
-removed afterwards. Renaming the sym entry point to sym_main_entry
+removed afterwards. Renaming the NOLL entry point to noll_main_entry
 in the object is what lets the shim provide the real main without a
 symbol collision. The runtime archive is located next to the
 compiler executable first, then in the build directory, and can be
-overridden with SYM_RUNTIME_LIB; a missing archive is a link-stage
+overridden with NOLL_RUNTIME_LIB; a missing archive is a link-stage
 error, not a silent omission. The build system compiles the
 runtime from a clean checkout and copies the compiler binary to
-symc, so no intermediate files ever need to be prepared by hand.
+NOLL, so no intermediate files ever need to be prepared by hand.
 Optimization is on by default and can be disabled for comparison.
 
 The end-to-end differential suite runs the same source programs

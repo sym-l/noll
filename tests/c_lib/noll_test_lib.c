@@ -1,8 +1,8 @@
 /*
- * Small C library used by the sym driver integration tests to prove
- * that sym programs call real C functions through the System V AMD64
+ * Small C library used by the noll driver integration tests to prove
+ * that noll programs call real C functions through the System V AMD64
  * ABI. Compiled with the system C compiler by the test itself; this
- * file is never compiled as a sym test.
+ * file is never compiled as a noll test.
  */
 #include <stddef.h>
 

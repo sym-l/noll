@@ -2,11 +2,11 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# sym compiler architecture
+# NOLL compiler architecture
 
 The compiler is a single C11 program with no dependencies beyond
 the C standard library, libm, and (for the final link) the system
-linker. It compiles sym source through a sequence of representations
+linker. It compiles NOLL source through a sequence of representations
 that get steadily more machine-shaped, and every stage boundary is
 validated: each representation has a validator, and the driver runs
 the validators as part of normal compilation, so a bug in one stage
@@ -50,7 +50,7 @@ folds constants and propagates copies only within basic blocks and
 only for floating-point instructions in the current increment —
 integer instructions are a barrier to folding, which is a
 conservative choice the optimizer's own tests pin down. IR also has
-a binary serialization (`src/ir_serialize.c`, format `SYMI` version
+a binary serialization (`src/ir_serialize.c`, format `NOLL` version
 5 since the C-ABI increment; older versions are rejected cleanly) used
 for testing round-trips, not for distribution.
 
@@ -103,7 +103,7 @@ exactly the caller-saved registers live across each call site
 IR), and handles the static-link chain for nested functions and
 captures. External C calls are a distinct call kind end to end —
 function id `-2` (exact symbol name) versus `-1` (runtime builtin,
-linked as `sym_<name>`) — sharing the System V classification
+linked as `noll_<name>`) — sharing the System V classification
 with internal calls but never receiving a static link and never
 passing through the builtin name check. Narrow integer types are
 normalized by `IR_TRUNC`/`MIR_TRUNC` instructions (width and
@@ -126,7 +126,7 @@ Today the type information that survives the frontend is a single
 bit per IR instruction, per variable, and per function return —
 enough to keep `i64` and `f64` separate through allocation,
 selection, and the ABI, which is the whole of the current increment.
-The type checker retains full `SymType` information (all widths,
+The type checker retains full `NollType` information (all widths,
 signedness, bool, void) and rejects what the backend cannot yet
 lower. The next increments widen the surviving representation:
 `i32`-family widths need sign-extension rules in selection and
@@ -140,8 +140,8 @@ coalescing carry the performance load until then.
 
 ## Aggregate ABI lowering
 
-Layout and classification live in one place, `sym_types_layout`
-and `sym_types_classify` in `src/sym_types.c`: nominal registry
+Layout and classification live in one place, `noll_types_layout`
+and `noll_types_classify` in `src/noll_types.c`: nominal registry
 entries carry field offsets, sizes, and alignments, and
 classification recursively merges field classes at their real
 offsets into at most two eightbytes (plus the MEMORY verdict).

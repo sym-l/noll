@@ -301,16 +301,24 @@ MirInterferenceStatus mir_interference_build(const MirModule *module, MirInterfe
         return MIR_INTERFERE_INVALID_MODULE;
     if (live_status != MIR_LIVENESS_OK)
         return MIR_INTERFERE_INVALID_MIR;
+    MirInterferenceStatus status = mir_interference_build_with_live(module, live, out_graph);
+    mir_liveness_free(live);
+    return status;
+}
+MirInterferenceStatus mir_interference_build_with_live(const MirModule *module, const MirLiveness *live, MirInterference **out_graph){
+    if (out_graph)
+        *out_graph = NULL;
+    if (!module || !live || !out_graph)
+        return MIR_INTERFERE_INVALID_MODULE;
+    if (live->function_count != module->function_count)
+        return MIR_INTERFERE_INVALID_MODULE;
     MirInterference *graph = calloc(1, sizeof(*graph));
-    if (!graph){
-        mir_liveness_free(live);
+    if (!graph)
         return MIR_INTERFERE_OUT_OF_MEMORY;
-    }
     if (module->function_count){
         graph->functions = calloc(module->function_count, sizeof(*graph->functions));
         if (!graph->functions){
             free(graph);
-            mir_liveness_free(live);
             return MIR_INTERFERE_OUT_OF_MEMORY;
         }
         graph->function_count = module->function_count;
@@ -319,11 +327,9 @@ MirInterferenceStatus mir_interference_build(const MirModule *module, MirInterfe
         MirInterferenceStatus status = build_function(&module->functions[i], &live->functions[i], &graph->functions[i]);
         if (status != MIR_INTERFERE_OK){
             mir_interference_free(graph);
-            mir_liveness_free(live);
             return status;
         }
     }
-    mir_liveness_free(live);
     *out_graph = graph;
     return MIR_INTERFERE_OK;
 }

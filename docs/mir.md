@@ -1,4 +1,4 @@
-# MIR in sym
+# MIR in NOLL
 
 MIR sits between the existing IR and any future machine-specific
 lowering. The IR is a good description of what a program means, but it
@@ -62,14 +62,14 @@ branches does so either because it is single-assignment and defined
 before the branch, or because it lives in a slot, which is how the
 source language's variables behaved in the IR as well.
 
-Almost everything sym computes is a double, and MIR lowering reflects
+Almost everything NOLL computes is a double, and MIR lowering reflects
 that honestly: constants, arithmetic, loads, stores and call results
 are all floating point. Integer kinds exist in the representation
 because a backend will want them, and because one place in the lowering
 genuinely produces an integer. Comparisons yield integer zero or one,
-so a sym comparison becomes a floating point comparison instruction
+so a NOLL comparison becomes a floating point comparison instruction
 whose integer result is immediately converted back to float with an
-explicit conversion before anything observes it as a sym value. That
+explicit conversion before anything observes it as a NOLL value. That
 extra instruction looks redundant until a register allocator or an
 instruction selector sits behind MIR, at which point knowing that the
 comparison produced an integer is exactly the information those passes

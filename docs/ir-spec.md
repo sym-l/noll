@@ -1,4 +1,4 @@
-# The sym intermediate representation
+# The NOLL intermediate representation
 
 The IR is what the AST gets lowered into before anything else touches a
 program. It is deliberately boring: a module is a list of functions, a

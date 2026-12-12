@@ -6,6 +6,7 @@
 #define MIR_INTERFERENCE_H
 #include <stddef.h>
 #include "mir.h"
+#include "mir_liveness.h"
 /*
  * Register interference graph over the virtual registers of a MIR
  * module, built from the liveness analysis. An undirected edge means
@@ -43,6 +44,9 @@ typedef struct {
     size_t function_count;
 } MirInterference;
 MirInterferenceStatus mir_interference_build(const MirModule *module, MirInterference **out_graph);
+/* Same build reusing caller-built liveness (ownership stays
+ * with the caller). */
+MirInterferenceStatus mir_interference_build_with_live(const MirModule *module, const MirLiveness *live, MirInterference **out_graph);
 void mir_interference_free(MirInterference *graph);
 /*
  * Returns 1 when an edge exists, 0 when both registers are nodes but

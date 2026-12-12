@@ -4,7 +4,7 @@
  */
 #include <stdint.h>
 /* Real C aggregate functions compiled with the system compiler. The
- * matching sym declarations use identical layouts, so these exercise
+ * matching noll declarations use identical layouts, so these exercise
  * the System V eightbyte classification in both directions. */
 struct AggP { int64_t x, y; };
 struct AggD { double a, b; };

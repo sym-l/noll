@@ -1,5 +1,5 @@
 // std.memory: a tiny bump arena over alloc/free.
-// Import with: import "std/memory.sym";
+// Import with: import "std/memory.noll";
 // Layout: one allocation, aligned bump offsets, reset reuses
 // the whole block, free releases it. Allocations never move.
 struct Arena {

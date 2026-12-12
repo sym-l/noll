@@ -791,6 +791,12 @@ static MirSsaStatus ssa_cse_and_dce(SsaFunction *ctx){
                 MirInstruction *instruction = &block->instructions[i];
                 if (!cse_is_pure(instruction->op) || instruction->destination < 0)
                     continue;
+                /* Constants are excluded: they rematerialize for
+                 * free at each use, and CSE-ing them creates long
+                 * live ranges that exhaust registers (and break
+                 * rewrite temp selection on large literal blocks). */
+                if (instruction->op == MIR_CONST_INT || instruction->op == MIR_CONST_FLOAT)
+                    continue;
                 int dest = instruction->destination;
                 if ((def_counts ? def_counts[dest] != 1 : count_definitions_of(function, dest) != 1))
                     continue;

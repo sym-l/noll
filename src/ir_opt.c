@@ -978,7 +978,7 @@ static double ir_profile_now(void){
 static void ir_profile_pass(const char *name, double started, const IrFunction *function){
     static int enabled = -1;
     if (enabled < 0)
-        enabled = getenv("SYM_PROFILE") != NULL;
+        enabled = getenv("NOLL_PROFILE") != NULL;
     if (enabled)
         fprintf(stderr, "ir_opt pass=%s ms=%.3f instrs=%zu\n", name,
                 (ir_profile_now() - started) * 1e3, function->instruction_count);

@@ -2,9 +2,9 @@
   Copyright (c) 2026, Voctl
   SPDX-License-Identifier: BSD-2-Clause
 -->
-# sym memory model
+# NOLL memory model
 
-sym programs manage memory explicitly. The compiler allocates
+NOLL programs manage memory explicitly. The compiler allocates
 nothing on the user's behalf, there is no garbage collector, and
 there is no hidden heap traffic: every byte of storage a program
 uses is either part of a stack frame the program's own calls
@@ -34,7 +34,7 @@ valid program.
 
 Heap storage is obtained from the `alloc`/`free` builtins,
 which wrap the C allocator exposed by the runtime library
-(`sym_alloc`/`sym_free`). Allocation returns null on failure
+(`noll_alloc`/`noll_free`). Allocation returns null on failure
 or for a non-positive size. Freeing a null pointer is a no-op. Freeing a pointer
 twice, freeing a pointer that did not come from the allocator, or
 using a pointer after freeing it are outside the defined
@@ -120,7 +120,7 @@ A struct's fields are laid out in declaration order. Each field
 starts at the next offset that satisfies its alignment; the
 struct's alignment is the maximum of its fields' alignments, and
 its size is rounded up to a multiple of its alignment. This is the
-C layout rule, chosen so that a struct declared in sym and the
+C layout rule, chosen so that a struct declared in NOLL and the
 same struct declared in a C header have identical offsets, which
 is what makes C interoperability of aggregates possible at all.
 Field access is `value.field` for values and `ptr.field` (which
@@ -137,7 +137,7 @@ the size and alignment of its largest member; reading a member
 other than the one last written is outside the defined semantics.
 
 Aggregate arguments and results follow the System V AMD64
-classification, implemented centrally in `sym_types_classify`:
+classification, implemented centrally in `noll_types_classify`:
 each field contributes its class at its real offset (integer and
 pointer fields INTEGER, `f64` fields SSE), eightbytes merge per
 the ABI (INTEGER dominates SSE; any MEMORY eightbyte or a size
@@ -178,7 +178,7 @@ single bytes sign-extended to the working word; stores through
 such a pointer write exactly one byte. Ordinary `char`
 variables and `[char; N]` array elements keep the uniform
 word-sized slot representation used by every narrow integer
-type in sym-owned storage. (One-byte integer types — `i8`, `u8`,
+type in noll-owned storage. (One-byte integer types — `i8`, `u8`,
 `char` — are byte-exact through pointers and struct fields;
 `bool` keeps its own word representation.)
 

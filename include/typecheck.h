@@ -6,7 +6,7 @@
 #define TYPECHECK_H
 #include <stddef.h>
 #include "ast.h"
-#include "sym_types.h"
+#include "noll_types.h"
 /*
  * Static type checking for annotated programs. Unannotated code is
  * the legacy language: variables and parameters have type f64 and
@@ -33,8 +33,8 @@ typedef struct {
     const Stmt *statement;
     const Expr *expression;
     const char *function_name;
-    SymTypeRef expected;
-    SymTypeRef actual;
+    NollTypeRef expected;
+    NollTypeRef actual;
     size_t line;
     size_t column;
 } TypeDiagnostic;

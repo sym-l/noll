@@ -1,6 +1,6 @@
-# Contributing to sym
+# Contributing to NOLL
 
-Thanks for your interest in sym! It is a small math-oriented
+Thanks for your interest in NOLL! It is a small math-oriented
 programming language written in C11, focused on symbolic and
 numerical mathematics, with a complete native x86-64 backend.
 Contributions, ideas and discussions are welcome.
@@ -10,14 +10,13 @@ Contributions, ideas and discussions are welcome.
 Clone the repository and build with the bundled builder:
 
 ```sh
-git clone https://github.com/Voctl/sym.git
-cd sym
+git clone https://github.com/sym-l/noll.git
+cd noll
 cc -o nob nob.c
 ./nob -t
 ```
 
-`./nob` builds the compiler (`build/sym`, copied to
-`build/symc`), the runtime archive (`build/libsymruntime.a`), and
+`./nob` builds the compiler (`build/noll`), the runtime archive (`build/libnollruntime.a`), and
 with `-t` builds and runs every test. The alternative test entry
 point is:
 
@@ -44,5 +43,5 @@ larger changes.
 
 ## License
 
-Contributions to sym are distributed under the BSD 2-Clause
+Contributions to NOLL are distributed under the BSD 2-Clause
 License, the same license as the project itself (see `LICENSE`).

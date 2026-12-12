@@ -17,7 +17,7 @@
 static int get_history_path(char *path, size_t size){
     const char *home = getenv("HOME");
     if (!home || !home[0]) return 0;
-    int len = snprintf(path, size, "%s/.sym_history", home);
+    int len = snprintf(path, size, "%s/.noll_history", home);
     return len > 0 && (size_t)len < size;
 }
 static void print_eval_error(EvalStatus status){
@@ -89,7 +89,7 @@ int repl(void){
     if (save_history) linenoiseHistoryLoad(history_path);
     Environment env;
     environment_init(&env);
-    puts("Welcome to sym programming language REPL");
+    puts("Welcome to noll programming language REPL");
     puts("A lightweight language for symbolic and numerical mathematics");
     puts("Copyright (c) 2026, Voctl");
     puts("SPDX-License-Identifier: BSD-2-Clause\n");
