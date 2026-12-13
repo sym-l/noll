@@ -79,6 +79,9 @@ typedef struct {
     int is_bool;
     int source_is_int;
     int source_is_bool;
+    /* CONST only: int_value holds the exact bits of an integer
+     * literal (constant_value may be a rounded double). */
+    int const_int_exact;
     int64_t int_value;
     size_t array_length;
     double constant_value;

@@ -168,6 +168,13 @@ struct Stmt {
     } as;
 };
 Expr *expr_number(const char *lexeme, size_t length);
+/* Exact integer-literal helpers. An integer literal is a lexeme of
+ * decimal digits only (the lexer produces no radix prefixes). Its
+ * magnitude accumulates in uint64_t, wrapping modulo 2^64 exactly
+ * like the language's wrapping integer overflow; conversion to
+ * int64_t is by bit pattern, never through double. */
+int noll_int_literal_is_integer(const char *lexeme);
+int64_t noll_parse_int_literal_bits(const char *lexeme);
 Expr *expr_bool(int value);
 Expr *expr_symbol(const char *name, size_t length);
 Expr *expr_unary(UnaryOp op, Expr *operand);

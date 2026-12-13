@@ -174,6 +174,84 @@ static int int_mode_for_binary(const Expr *expr, const Environment *env){
     int right_ok = right_typed || expr_is_int_literal_like(expr->as.binary.right);
     return left_ok && right_ok;
 }
+/* Exact int64 evaluation for integer-literal-like expressions and
+ * int variables. The evaluator's double representation cannot
+ * distinguish INT64_MAX from 2^63, so converting operand doubles
+ * back to int64_t is UB/wrong at the extremes; exact evaluation
+ * keeps bits in int64_t (wrapping arithmetic, matching the
+ * language overflow rule). Returns EVAL_INVALID_EXPRESSION when
+ * the expression is not exactly evaluable (caller falls back to
+ * the double conversion). */
+static EvalStatus eval_int_exact(const Expr *expr, const Environment *env, int64_t *out){
+    if (!expr || !out)
+        return EVAL_INVALID_EXPRESSION;
+    switch (expr->kind){
+    case EXPR_NUMBER:
+        if (!noll_int_literal_is_integer(expr->as.number.lexeme))
+            return EVAL_INVALID_EXPRESSION;
+        *out = noll_parse_int_literal_bits(expr->as.number.lexeme);
+        return EVAL_OK;
+    case EXPR_SYMBOL:
+        return environment_get_int_value(env, expr->as.symbol.name, out) ? EVAL_OK : EVAL_INVALID_EXPRESSION;
+    case EXPR_UNARY: {
+        if (expr->as.unary.op != UNARY_NEGATIVE && expr->as.unary.op != UNARY_POSITIVE)
+            return EVAL_INVALID_EXPRESSION;
+        int64_t operand = 0;
+        EvalStatus status = eval_int_exact(expr->as.unary.operand, env, &operand);
+        if (status != EVAL_OK)
+            return status;
+        *out = expr->as.unary.op == UNARY_NEGATIVE ? (int64_t)(0ULL - (uint64_t)operand) : operand;
+        return EVAL_OK;
+    }
+    case EXPR_BINARY: {
+        if (expr->as.binary.op != BINARY_ADD && expr->as.binary.op != BINARY_SUB &&
+            expr->as.binary.op != BINARY_MUL && expr->as.binary.op != BINARY_DIV &&
+            expr->as.binary.op != BINARY_MOD)
+            return EVAL_INVALID_EXPRESSION;
+        int64_t left = 0;
+        int64_t right = 0;
+        EvalStatus status = eval_int_exact(expr->as.binary.left, env, &left);
+        if (status != EVAL_OK)
+            return status;
+        status = eval_int_exact(expr->as.binary.right, env, &right);
+        if (status != EVAL_OK)
+            return status;
+        switch (expr->as.binary.op){
+        case BINARY_ADD: *out = (int64_t)((uint64_t)left + (uint64_t)right); break;
+        case BINARY_SUB: *out = (int64_t)((uint64_t)left - (uint64_t)right); break;
+        case BINARY_MUL: *out = (int64_t)((uint64_t)left * (uint64_t)right); break;
+        case BINARY_DIV:
+            if (right == 0)
+                return EVAL_DIVISION_BY_ZERO;
+            if (left == INT64_MIN && right == -1)
+                return EVAL_MATH_ERROR;
+            *out = left / right;
+            break;
+        case BINARY_MOD:
+            if (right == 0)
+                return EVAL_DIVISION_BY_ZERO;
+            if (left == INT64_MIN && right == -1)
+                return EVAL_MATH_ERROR;
+            *out = left % right;
+            break;
+        default:
+            return EVAL_INVALID_EXPRESSION;
+        }
+        return EVAL_OK;
+    }
+    default:
+        return EVAL_INVALID_EXPRESSION;
+    }
+}
+static EvalStatus int_operand_value(const Expr *expr, const Environment *env, double double_value, int64_t *out){
+    EvalStatus status = eval_int_exact(expr, env, out);
+    if (status == EVAL_OK)
+        return EVAL_OK;
+    if (status != EVAL_INVALID_EXPRESSION)
+        return status;
+    *out = (int64_t)double_value;
+    return EVAL_OK;
+}
 static int ref_category_kind(NollTypeRef ref);
 static int expr_nominal_type(const Expr *expr, const Environment *env, int *nominal_out);
 static EvalStatus eval_object_address(const Expr *expr, Environment *env, size_t *address_out, unsigned depth);
@@ -1387,9 +1465,22 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         if (status != EVAL_OK)
             return status;
         if (expr->as.unary.op == UNARY_NEGATIVE && expr_is_typed_int(expr->as.unary.operand, env)){
-            int64_t operand = (int64_t)value;
+            int64_t operand = 0;
+            status = int_operand_value(expr->as.unary.operand, env, value, &operand);
+            if (status != EVAL_OK)
+                return status;
             *result = (double)(int64_t)(0ULL - (uint64_t)operand);
             return EVAL_OK;
+        }
+        if (expr->as.unary.op == UNARY_NEGATIVE && expr_is_int_literal_like(expr->as.unary.operand)){
+            int64_t result_int = 0;
+            status = eval_int_exact(expr, env, &result_int);
+            if (status == EVAL_OK){
+                *result = (double)result_int;
+                return EVAL_OK;
+            }
+            if (status != EVAL_INVALID_EXPRESSION)
+                return status;
         }
         if (expr->as.unary.op == UNARY_NEGATIVE)
             value = -value;
@@ -1423,8 +1514,14 @@ static EvalStatus eval_node(const Expr *expr, const Environment *env, double *re
         if (int_mode_for_binary(expr, env) &&
             expr->as.binary.op != BINARY_AND && expr->as.binary.op != BINARY_OR &&
             expr->as.binary.op != BINARY_POW){
-            int64_t ileft = (int64_t)left;
-            int64_t iright = (int64_t)right;
+            int64_t ileft = 0;
+            int64_t iright = 0;
+            status = int_operand_value(expr->as.binary.left, env, left, &ileft);
+            if (status != EVAL_OK)
+                return status;
+            status = int_operand_value(expr->as.binary.right, env, right, &iright);
+            if (status != EVAL_OK)
+                return status;
             int64_t ivalue = 0;
             switch (expr->as.binary.op){
             case BINARY_ADD: ivalue = (int64_t)((uint64_t)ileft + (uint64_t)iright); break;
@@ -1608,7 +1705,10 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
             return EVAL_OK;
         }
         if (ref_is_scalar(declared, NOLL_TYPE_I64) || ref_is_scalar(declared, NOLL_TYPE_I32)){
-            int64_t ivalue = (int64_t)value;
+            int64_t ivalue = 0;
+            status = int_operand_value(stmt->as.let.initializer, env, value, &ivalue);
+            if (status != EVAL_OK)
+                return status;
             if (!environment_set_int(env, stmt->as.let.name, ivalue))
                 return EVAL_OUT_OF_MEMORY;
             *result = (double)ivalue;

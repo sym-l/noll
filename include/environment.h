@@ -70,6 +70,7 @@ int environment_set_ptr_nominal(Environment *env, const char *name, size_t addre
 int environment_set_int(Environment *env, const char *name, int64_t value);
 int environment_assign_int(Environment *env, const char *name, int64_t value);
 int environment_is_int_var(const Environment *env, const char *name);
+int environment_get_int_value(const Environment *env, const char *name, int64_t *out);
 int environment_set_bool(Environment *env, const char *name, int value);
 int environment_assign_bool(Environment *env, const char *name, int value);
 int environment_is_bool_var(const Environment *env, const char *name);

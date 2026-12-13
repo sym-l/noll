@@ -182,6 +182,12 @@ static void test_typechecking(void){
 static void test_typed_execution(void){
     check_three("{ let x: i64 = 7 / 2; to_f64(x) }", 3);
     check_three("{ let x = 7 / 2; x }", 3.5);
+    /* Round 8: exact integer literal boundaries in all layers. */
+    check_three("{ let x: i64 = 9223372036854775807; if (x % 10 == 7) { 1 } else { 0 } }", 1);
+    check_three("{ let x: i64 = -9223372036854775808; if (x % 10 == -8) { 1 } else { 0 } }", 1);
+    check_three("{ let x: i64 = -9223372036854775807; if (x % 10 == -7) { 1 } else { 0 } }", 1);
+    check_three("{ let x: i64 = 9223372036854775807; x + 1 }", -9223372036854775808.0);
+    check_three("{ let x: i64 = 9223372036854775806; if (x % 10 == 6) { 1 } else { 0 } }", 1);
     check_three("{ fn add(a: i64, b: i64) -> i64 { return a + b } to_f64(add(40, 2)) }", 42);
     check_three("{ fn f(n: i64) -> i64 { if (n <= 1) { return 1 } return n * f(n - 1) } to_f64(f(6)) }", 720);
     check_three("{ let s: i64 = 0; let i: i64 = 1; while (i <= 10) { s = s + i; i = i + 1 } to_f64(s) }", 55);

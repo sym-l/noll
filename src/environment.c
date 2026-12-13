@@ -1048,6 +1048,29 @@ int environment_entry_info(const Environment *env, const char *name, int *kind, 
     }
     return -1;
 }
+int environment_get_int_value(const Environment *env, const char *name, int64_t *out){
+    if (!env || !name || !out)
+        return 0;
+    for (const Environment *scope = env; scope; scope = scope->parent){
+        for (size_t i = 0; i < scope->count; i++){
+            if (strcmp(scope->entries[i].name, name) == 0){
+                if (!scope->entries[i].is_int)
+                    return 0;
+                *out = scope->entries[i].ivalue;
+                /* Pointer writes update the addressed bytes but
+                 * not ivalue; prefer current memory contents when
+                 * the entry is addressed. */
+                if (scope->entries[i].has_address && !scope->entries[i].array_length){
+                    int64_t stored = 0;
+                    if (environment_mem_read((Environment *)env, scope->entries[i].address, &stored, sizeof(stored)))
+                        *out = stored;
+                }
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
 int environment_is_int_var(const Environment *env, const char *name){
     if (!env || !name)
         return -1;

@@ -148,6 +148,8 @@ typedef enum {
 } MirRewriteStatus;
 MirRewriteStatus mir_promote_locals(MirModule *module);
 MirRewriteStatus mir_rewrite_allocate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, MirAllocatedModule **out_module);
+/* Same rewrite using caller-computed analyses (not freed here). */
+MirRewriteStatus mir_rewrite_allocate_with_analyses(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, const MirLiveness *live, const MirInterference *graph, MirAllocatedModule **out_module);
 MirRewriteStatus mir_allocated_validate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, const MirAllocatedModule *allocated);
 void mir_allocated_free(MirAllocatedModule *module);
 const char *mir_rewrite_status_string(MirRewriteStatus status);

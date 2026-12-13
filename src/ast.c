@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ast.h"
+#include <stdint.h>
 static char *copy_string(const char *src, size_t length){
     char *str = malloc(length + 1);
     if (!str)
@@ -24,6 +25,30 @@ Expr *expr_number(const char *lexeme, size_t length){
     }
     expr->kind = EXPR_NUMBER;
     return expr;
+}
+int noll_int_literal_is_integer(const char *lexeme){
+    if (!lexeme || !*lexeme)
+        return 0;
+    for (const char *p = lexeme; *p; p++){
+        if (*p < '0' || *p > '9')
+            return 0;
+    }
+    return 1;
+}
+int64_t noll_parse_int_literal_bits(const char *lexeme){
+    uint64_t magnitude = 0;
+    if (!lexeme)
+        return 0;
+    /* Manual accumulation: overflow wraps modulo 2^64 (the
+     * language's defined wrap semantics) with no UB and no
+     * floating-point precision loss. */
+    if (!noll_int_literal_is_integer(lexeme))
+        return 0;
+    for (const char *p = lexeme; *p; p++)
+        magnitude = magnitude * 10u + (uint64_t)(*p - '0');
+    int64_t bits;
+    memcpy(&bits, &magnitude, sizeof(bits));
+    return bits;
 }
 Expr *expr_bool(int value){
     Expr *expr = calloc(1, sizeof(*expr));

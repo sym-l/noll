@@ -7,7 +7,7 @@
 #include <string.h>
 #include "ir_serialize.h"
 #include "ir_validate.h"
-#define IR_FORMAT_VERSION 9u
+#define IR_FORMAT_VERSION 10u
 #define IR_FORMAT_NULL_STRING UINT32_MAX
 typedef struct {
     unsigned char *data;
@@ -127,6 +127,7 @@ static void writer_instruction(Writer *writer, const IrInstruction *instruction)
     writer_i32(writer, instruction->return_classes[0]);
     writer_i32(writer, instruction->return_classes[1]);
     writer_u8(writer, instruction->return_memory ? 1 : 0);
+    writer_u8(writer, instruction->const_int_exact ? 1 : 0);
 }
 static void writer_function(Writer *writer, const IrFunction *function){
     writer_i32(writer, function->id);
@@ -354,6 +355,16 @@ static void reader_instruction(Reader *reader, IrInstruction *instruction){
             return;
         }
         instruction->return_memory = memory_flag;
+    }
+    {
+        unsigned char exact_flag = 0;
+        if (!reader_bytes(reader, &exact_flag, 1))
+            return;
+        if (exact_flag > 1){
+            reader->status = IR_SER_INVALID_DATA;
+            return;
+        }
+        instruction->const_int_exact = exact_flag;
     }
     if (reader->status == IR_SER_OK && instruction->return_size > 1000000u)
         reader->status = IR_SER_INVALID_DATA;

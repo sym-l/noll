@@ -233,6 +233,8 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     MirModule *mir = NULL;
     MirAllocation *allocation = NULL;
     MirAllocatedModule *allocated = NULL;
+    MirLiveness *shared_live = NULL;
+    MirInterference *shared_graph = NULL;
     X86MachineModule *machine = NULL;
     X86EmittedModule *emitted = NULL;
     uint8_t *elf = NULL;
@@ -528,7 +530,36 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=PROMOTE t=%.3f\n", noll_profile_now());
         if (getenv("NOLL_DEBUG_SSA"))
             mir_print(stderr, mir);
-        MirAllocStatus alloc_status = mir_allocate(mir, &concrete_pool, &allocation);
+        /* Compute liveness/interference once and share between
+         * allocation and rewrite (rewrite previously recomputed
+         * both, duplicating the full liveness analysis). */
+        MirLivenessStatus shared_live_status = mir_liveness_analyze(mir, &shared_live);
+        if (shared_live_status == MIR_LIVENESS_OUT_OF_MEMORY){
+            stage = NOLL_STAGE_ALLOCATE;
+            status = NOLL_DRIVER_OUT_OF_MEMORY;
+            set_diag(diagnostic, stage, status, mir_liveness_status_string(shared_live_status), 0, 0);
+            goto done;
+        }
+        if (shared_live_status != MIR_LIVENESS_OK){
+            stage = NOLL_STAGE_ALLOCATE;
+            status = NOLL_DRIVER_ALLOCATE_FAILED;
+            set_diag(diagnostic, stage, status, mir_liveness_status_string(shared_live_status), 0, 0);
+            goto done;
+        }
+        MirInterferenceStatus shared_graph_status = mir_interference_build_with_live(mir, shared_live, &shared_graph);
+        if (shared_graph_status == MIR_INTERFERE_OUT_OF_MEMORY){
+            stage = NOLL_STAGE_ALLOCATE;
+            status = NOLL_DRIVER_OUT_OF_MEMORY;
+            set_diag(diagnostic, stage, status, mir_interference_status_string(shared_graph_status), 0, 0);
+            goto done;
+        }
+        if (shared_graph_status != MIR_INTERFERE_OK){
+            stage = NOLL_STAGE_ALLOCATE;
+            status = NOLL_DRIVER_ALLOCATE_FAILED;
+            set_diag(diagnostic, stage, status, mir_interference_status_string(shared_graph_status), 0, 0);
+            goto done;
+        }
+        MirAllocStatus alloc_status = mir_allocate_with_analyses(mir, &concrete_pool, shared_live, shared_graph, &allocation);
         if (alloc_status == MIR_ALLOC_OUT_OF_MEMORY){
             stage = NOLL_STAGE_ALLOCATE;
             status = NOLL_DRIVER_OUT_OF_MEMORY;
@@ -544,7 +575,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     }
     {
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=ALLOC t=%.3f\n", noll_profile_now());
-        MirRewriteStatus rewrite_status = mir_rewrite_allocate(mir, &concrete_pool, allocation, &allocated);
+        MirRewriteStatus rewrite_status = mir_rewrite_allocate_with_analyses(mir, &concrete_pool, allocation, shared_live, shared_graph, &allocated);
         if (rewrite_status == MIR_REWRITE_OUT_OF_MEMORY){
             stage = NOLL_STAGE_REWRITE;
             status = NOLL_DRIVER_OUT_OF_MEMORY;
@@ -768,6 +799,8 @@ done:
     mir_module_free(mir);
     mir_allocation_free(allocation);
     mir_allocated_free(allocated);
+    mir_interference_free(shared_graph);
+    mir_liveness_free(shared_live);
     x86_machine_free(machine);
     x86_emitted_free(emitted);
     x86_elf_free(elf);

@@ -601,6 +601,85 @@ static MirSsaStatus prune_dead_phis(SsaFunction *ctx){
     }
     return MIR_SSA_OK;
 }
+static int compute_max_vreg(const MirFunction *function);
+/* Indexed def/use counts (size max_vreg+1). The former per-query
+ * rescans of every instruction made copy propagation, DCE and
+ * constant folding O(instructions^2) on large blocks. Counts are
+ * built once; destination sets never change during the passes that
+ * use def_counts, and use_counts are maintained incrementally
+ * during dead-instruction sweeps (see decrement_use_counts). */
+static MirSsaStatus build_def_counts(const MirFunction *function, int max_vreg, size_t **counts_out, long long **first_pos_out){
+    *counts_out = NULL;
+    if (first_pos_out)
+        *first_pos_out = NULL;
+    if (max_vreg < 0)
+        return MIR_SSA_OK;
+    size_t *counts = calloc((size_t)max_vreg + 1, sizeof(*counts));
+    long long *first_pos = NULL;
+    if (first_pos_out){
+        first_pos = malloc(((size_t)max_vreg + 1) * sizeof(*first_pos));
+        if (first_pos){
+            for (int i = 0; i <= max_vreg; i++)
+                first_pos[i] = -1;
+        }
+    }
+    if (!counts || (first_pos_out && !first_pos)){
+        free(counts);
+        free(first_pos);
+        return MIR_SSA_OUT_OF_MEMORY;
+    }
+    for (size_t b = 0; b < function->block_count; b++){
+        const MirBasicBlock *block = &function->blocks[b];
+        for (size_t i = 0; i < block->instruction_count; i++){
+            int dest = block->instructions[i].destination;
+            if (dest < 0 || dest > max_vreg)
+                continue;
+            counts[dest]++;
+            if (first_pos && first_pos[dest] < 0)
+                first_pos[dest] = (long long)(block->start_index + i);
+        }
+    }
+    *counts_out = counts;
+    if (first_pos_out)
+        *first_pos_out = first_pos;
+    return MIR_SSA_OK;
+}
+static MirSsaStatus build_use_counts(const MirFunction *function, int max_vreg, size_t **counts_out){
+    *counts_out = NULL;
+    if (max_vreg < 0)
+        return MIR_SSA_OK;
+    size_t *counts = calloc((size_t)max_vreg + 1, sizeof(*counts));
+    if (!counts)
+        return MIR_SSA_OUT_OF_MEMORY;
+    for (size_t b = 0; b < function->block_count; b++){
+        const MirBasicBlock *block = &function->blocks[b];
+        for (size_t i = 0; i < block->instruction_count; i++){
+            const MirInstruction *instruction = &block->instructions[i];
+            if (instruction->source1 >= 0 && instruction->source1 <= max_vreg)
+                counts[instruction->source1]++;
+            if (instruction->source2 >= 0 && instruction->source2 <= max_vreg)
+                counts[instruction->source2]++;
+            for (size_t a = 0; a < instruction->argument_count; a++){
+                if (instruction->arguments && instruction->arguments[a] >= 0 && instruction->arguments[a] <= max_vreg)
+                    counts[instruction->arguments[a]]++;
+            }
+        }
+    }
+    *counts_out = counts;
+    return MIR_SSA_OK;
+}
+static void decrement_use_counts(const MirInstruction *instruction, size_t *counts, int max_vreg){
+    if (!counts)
+        return;
+    if (instruction->source1 >= 0 && instruction->source1 <= max_vreg)
+        counts[instruction->source1]--;
+    if (instruction->source2 >= 0 && instruction->source2 <= max_vreg)
+        counts[instruction->source2]--;
+    for (size_t a = 0; a < instruction->argument_count; a++){
+        if (instruction->arguments && instruction->arguments[a] >= 0 && instruction->arguments[a] <= max_vreg)
+            counts[instruction->arguments[a]]--;
+    }
+}
 static size_t count_definitions_of(const MirFunction *function, int vreg){
     size_t count = 0;
     for (size_t b = 0; b < function->block_count; b++){
@@ -608,24 +687,6 @@ static size_t count_definitions_of(const MirFunction *function, int vreg){
         for (size_t i = 0; i < block->instruction_count; i++){
             if (block->instructions[i].destination == vreg)
                 count++;
-        }
-    }
-    return count;
-}
-static size_t count_uses_of(const MirFunction *function, int vreg){
-    size_t count = 0;
-    for (size_t b = 0; b < function->block_count; b++){
-        const MirBasicBlock *block = &function->blocks[b];
-        for (size_t i = 0; i < block->instruction_count; i++){
-            const MirInstruction *instruction = &block->instructions[i];
-            if (instruction->source1 == vreg)
-                count++;
-            if (instruction->source2 == vreg)
-                count++;
-            for (size_t a = 0; a < instruction->argument_count; a++){
-                if (instruction->arguments && instruction->arguments[a] == vreg)
-                    count++;
-            }
         }
     }
     return count;
@@ -654,17 +715,13 @@ static size_t replace_uses_of(MirFunction *function, int from, int to){
     }
     return replaced;
 }
-static long long definition_position(const MirFunction *function, int vreg){
-    for (size_t b = 0; b < function->block_count; b++){
-        const MirBasicBlock *block = &function->blocks[b];
-        for (size_t i = 0; i < block->instruction_count; i++){
-            if (block->instructions[i].destination == vreg)
-                return (long long)(block->start_index + i);
-        }
-    }
-    return -1;
-}
 static MirSsaStatus copy_propagate(MirFunction *function){
+    int max_vreg = compute_max_vreg(function);
+    size_t *def_counts = NULL;
+    long long *def_pos = NULL;
+    MirSsaStatus status = build_def_counts(function, max_vreg, &def_counts, &def_pos);
+    if (status != MIR_SSA_OK)
+        return status;
     int changed = 1;
     while (changed){
         changed = 0;
@@ -678,10 +735,10 @@ static MirSsaStatus copy_propagate(MirFunction *function){
                 int source = instruction->source1;
                 if (dest < 0 || source < 0 || dest == source)
                     continue;
-                if (count_definitions_of(function, dest) != 1 ||
-                    count_definitions_of(function, source) != 1)
+                if (!def_counts || dest > max_vreg || source > max_vreg ||
+                    def_counts[dest] != 1 || def_counts[source] != 1)
                     continue;
-                long long source_pos = definition_position(function, source);
+                long long source_pos = def_pos[source];
                 long long dest_pos = (long long)(block->start_index + i);
                 if (source_pos < 0 || source_pos >= dest_pos)
                     continue;
@@ -690,22 +747,38 @@ static MirSsaStatus copy_propagate(MirFunction *function){
             }
         }
     }
+    free(def_counts);
+    free(def_pos);
+    /* Dead MOV sweep: maintained use counts make each check O(1)
+     * and exactly mirror a fresh recount after every removal
+     * (removing an instruction decrements its operands' counts);
+     * survivors are compacted in one pass instead of memmove per
+     * removal. */
+    size_t *use_counts = NULL;
+    status = build_use_counts(function, max_vreg, &use_counts);
+    if (status != MIR_SSA_OK)
+        return status;
     for (size_t b = 0; b < function->block_count; b++){
         MirBasicBlock *block = &function->blocks[b];
-        for (size_t i = 0; i < block->instruction_count;){
+        size_t kept = 0;
+        for (size_t i = 0; i < block->instruction_count; i++){
             MirInstruction *instruction = &block->instructions[i];
-            if (instruction->op == MIR_MOV && instruction->destination >= 0 &&
-                count_uses_of(function, instruction->destination) == 0){
+            int dead = instruction->op == MIR_MOV && instruction->destination >= 0 &&
+                instruction->destination <= max_vreg && use_counts &&
+                use_counts[instruction->destination] == 0;
+            if (dead){
+                decrement_use_counts(instruction, use_counts, max_vreg);
                 free(instruction->name);
                 free(instruction->arguments);
-                memmove(&block->instructions[i], &block->instructions[i + 1],
-                        (block->instruction_count - i - 1) * sizeof(*block->instructions));
-                block->instruction_count--;
             } else {
-                i++;
+                if (kept != i)
+                    block->instructions[kept] = block->instructions[i];
+                kept++;
             }
         }
+        block->instruction_count = kept;
     }
+    free(use_counts);
     return MIR_SSA_OK;
 }
 typedef struct {
@@ -902,23 +975,41 @@ static MirSsaStatus ssa_cse_and_dce(SsaFunction *ctx){
             return status;
         }
     }
-    for (size_t b = 0; b < n; b++){
-        MirBasicBlock *block = &function->blocks[b];
-        for (size_t i = 0; i < block->instruction_count;){
-            MirInstruction *instruction = &block->instructions[i];
-            if (cse_is_pure(instruction->op) && instruction->destination >= 0 &&
-                count_uses_of(function, instruction->destination) == 0){
-                free(instruction->name);
-                free(instruction->arguments);
-                free(instruction->argument_sizes);
-                free(instruction->argument_classes);
-                memmove(&block->instructions[i], &block->instructions[i + 1],
-                        (block->instruction_count - i - 1) * sizeof(*block->instructions));
-                block->instruction_count--;
-            } else {
-                i++;
-            }
+    {
+        /* Dead pure-instruction sweep with maintained use counts
+         * and one-pass compaction (see copy_propagate). Counts are
+         * built from the post-CSE instruction list; max_vreg still
+         * bounds every vreg because CSE only substitutes existing
+         * vregs. */
+        size_t *use_counts = NULL;
+        MirSsaStatus use_status = build_use_counts(function, max_vreg, &use_counts);
+        if (use_status != MIR_SSA_OK){
+            free(def_counts);
+            return use_status;
         }
+        for (size_t b = 0; b < n; b++){
+            MirBasicBlock *block = &function->blocks[b];
+            size_t kept = 0;
+            for (size_t i = 0; i < block->instruction_count; i++){
+                MirInstruction *instruction = &block->instructions[i];
+                int dead = cse_is_pure(instruction->op) && instruction->destination >= 0 &&
+                    instruction->destination <= max_vreg && use_counts &&
+                    use_counts[instruction->destination] == 0;
+                if (dead){
+                    decrement_use_counts(instruction, use_counts, max_vreg);
+                    free(instruction->name);
+                    free(instruction->arguments);
+                    free(instruction->argument_sizes);
+                    free(instruction->argument_classes);
+                } else {
+                    if (kept != i)
+                        block->instructions[kept] = block->instructions[i];
+                    kept++;
+                }
+            }
+            block->instruction_count = kept;
+        }
+        free(use_counts);
     }
     free(def_counts);
     return MIR_SSA_OK;
@@ -956,10 +1047,10 @@ typedef struct {
 static int const_truthy(const ConstVal *value){
     return value->kind == MIR_VALUE_FLOAT ? value->floating != 0.0 : value->integer != 0;
 }
-static int const_operand(const MirFunction *function, const ConstVal *values, int max_vreg, int vreg, ConstVal *out){
-    if (vreg < 0 || vreg > max_vreg || !values[vreg].known)
+static int const_operand(const size_t *def_counts, const ConstVal *values, int max_vreg, int vreg, ConstVal *out){
+    if (!def_counts || vreg < 0 || vreg > max_vreg || !values[vreg].known)
         return 0;
-    if (count_definitions_of(function, vreg) != 1)
+    if (def_counts[vreg] != 1)
         return 0;
     *out = values[vreg];
     return 1;
@@ -999,6 +1090,12 @@ static MirSsaStatus ssa_constant_fold(MirFunction *function){
     ConstVal *values = calloc((size_t)max_vreg + 1, sizeof(*values));
     if (!values)
         return MIR_SSA_OUT_OF_MEMORY;
+    size_t *def_counts = NULL;
+    MirSsaStatus def_status = build_def_counts(function, max_vreg, &def_counts, NULL);
+    if (def_status != MIR_SSA_OK){
+        free(values);
+        return def_status;
+    }
     int changed = 1;
     while (changed){
         changed = 0;
@@ -1009,7 +1106,7 @@ static MirSsaStatus ssa_constant_fold(MirFunction *function){
                 int dest = instruction->destination;
                 if (dest < 0 || dest > max_vreg)
                     continue;
-                int single = count_definitions_of(function, dest) == 1;
+                int single = def_counts[dest] == 1;
                 if (instruction->op == MIR_CONST_INT){
                     if (single)
                         record_const(values, dest,
@@ -1025,7 +1122,7 @@ static MirSsaStatus ssa_constant_fold(MirFunction *function){
                 ConstVal left;
                 ConstVal right;
                 if (instruction->op == MIR_MOV){
-                    if (single && const_operand(function, values, max_vreg, instruction->source1, &left))
+                    if (single && const_operand(def_counts, values, max_vreg, instruction->source1, &left))
                         record_const(values, dest, left.kind, left.integer, left.floating, &changed);
                     continue;
                 }
@@ -1038,9 +1135,9 @@ static MirSsaStatus ssa_constant_fold(MirFunction *function){
                     instruction->op == MIR_TRUNC || instruction->op == MIR_TRUNC32;
                 if (!two && !one)
                     continue;
-                if (!const_operand(function, values, max_vreg, instruction->source1, &left))
+                if (!const_operand(def_counts, values, max_vreg, instruction->source1, &left))
                     continue;
-                if (two && !const_operand(function, values, max_vreg, instruction->source2, &right))
+                if (two && !const_operand(def_counts, values, max_vreg, instruction->source2, &right))
                     continue;
                 int folded = 0;
                 switch (instruction->op){
@@ -1197,6 +1294,7 @@ static MirSsaStatus ssa_constant_fold(MirFunction *function){
             }
         }
     }
+    free(def_counts);
     free(values);
     return MIR_SSA_OK;
 }

@@ -1072,11 +1072,46 @@ static void test_mov_selection_and_scaled_addressing(void){
     mir_allocation_free(array_allocation);
     mir_module_free(array_mir);
 }
+static void test_typed_branch_fusion(void){
+    MirPhysicalRegister pool_regs[] = {
+        {X86_RCX, MIR_VALUE_INT}, {X86_RSI, MIR_VALUE_INT}, {X86_RDI, MIR_VALUE_INT},
+        {X86_XMM1, MIR_VALUE_FLOAT}, {X86_XMM2, MIR_VALUE_FLOAT}
+    };
+    MirRegisterPool pool = {pool_regs, 5};
+    /* While condition fuses: no SETcc materialization, no TEST. */
+    MirModule *mir = lower_mir("{ let i: i64 = 0; let s: i64 = 0; while (i < 10) { s = s + i; i = i + 1 } to_f64(s) }");
+    MirAllocation *allocation = NULL;
+    X86MachineModule *machine = select_from_mir(mir, &pool, &allocation);
+    assert(machine_eval(machine, &pool) == 45);
+    assert(!machine_has_mnemonic(machine, X86_SETL));
+    assert(!machine_has_mnemonic(machine, X86_TEST));
+    x86_machine_free(machine);
+    mir_allocation_free(allocation);
+    mir_module_free(mir);
+    /* Negated comparison loop condition evaluates correctly. */
+    mir = lower_mir("{ let i: i64 = 0; let s: i64 = 0; while (!(i >= 10)) { s = s + i; i = i + 1 } to_f64(s) }");
+    allocation = NULL;
+    machine = select_from_mir(mir, &pool, &allocation);
+    assert(machine_eval(machine, &pool) == 45);
+    x86_machine_free(machine);
+    mir_allocation_free(allocation);
+    mir_module_free(mir);
+    /* A comparison result with multiple uses must materialize. */
+    mir = lower_mir("{ let i: i64 = 0; let s: i64 = 0; while (i < 10) { let b: bool = i < 5; if (b) { s = s + 1 } if (b) { s = s + 10 } i = i + 1 } to_f64(s) }");
+    allocation = NULL;
+    machine = select_from_mir(mir, &pool, &allocation);
+    assert(machine_eval(machine, &pool) == 55);
+    assert(machine_has_mnemonic(machine, X86_SETL));
+    x86_machine_free(machine);
+    mir_allocation_free(allocation);
+    mir_module_free(mir);
+}
 int main(void){
     test_hand_ops_selection_and_evaluation();
     test_mov_selection_and_scaled_addressing();
     test_opcode_coverage_and_lowered_evaluation();
     test_immediate_and_division_conflict();
+    test_typed_branch_fusion();
     test_invalid_operands_and_determinism();
     puts("x86 selection tests passed");
     return 0;

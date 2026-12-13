@@ -616,7 +616,7 @@ static void emit_const_kind(Lowerer *ctx, int destination, int kind){
     instruction->constant_value = 0.0;
     emit(ctx, instruction);
 }
-static int find_const_temp(Lowerer *ctx, int temp, int *kind_out, int64_t *int_value, double *float_value){
+static int find_const_temp(Lowerer *ctx, int temp, int *kind_out, int64_t *int_value, double *float_value, int *exact_out){
     IrFunction *function = current_function(ctx);
     /* A temp defined on several paths (logical-operator results,
      * the result slot) has no single reaching constant: only fold
@@ -648,6 +648,8 @@ static int find_const_temp(Lowerer *ctx, int temp, int *kind_out, int64_t *int_v
             *kind_out = instruction->is_bool ? 2 : instruction->is_int ? 1 : 0;
             *int_value = instruction->int_value;
             *float_value = instruction->constant_value;
+            if (exact_out)
+                *exact_out = instruction->const_int_exact;
             return 1;
         }
     }
@@ -665,7 +667,8 @@ static int emit_cast_to(Lowerer *ctx, int source, int dest_kind){
     int const_kind = 0;
     int64_t const_int = 0;
     double const_float = 0.0;
-    if (find_const_temp(ctx, source, &const_kind, &const_int, &const_float) && const_kind == source_kind){
+    int const_exact = 0;
+    if (find_const_temp(ctx, source, &const_kind, &const_int, &const_float, &const_exact) && const_kind == source_kind){
         IrInstruction *instruction = make_instruction(IR_CONST);
         if (!instruction){
             ctx->status = IR_LOWER_OUT_OF_MEMORY;
@@ -674,7 +677,7 @@ static int emit_cast_to(Lowerer *ctx, int source, int dest_kind){
         instruction->destination = destination;
         set_instr_kind(instruction, dest_kind);
         if (dest_kind == 1){
-            instruction->int_value = source_kind == 0 ? (int64_t)const_float : const_int;
+            instruction->int_value = source_kind == 0 ? (const_exact ? const_int : (int64_t)const_float) : const_int;
             instruction->constant_value = (double)instruction->int_value;
         } else if (dest_kind == 2){
             instruction->int_value = source_kind == 0 ? (const_float != 0.0) : (const_int != 0);
@@ -1599,6 +1602,14 @@ static void lower_expr(Lowerer *ctx, const Expr *expr, int *result){
         }
         instruction->destination = destination;
         instruction->constant_value = value;
+        /* Integer literals also carry their exact bits: the
+         * double above (kept for the float dialect) rounds
+         * 9223372036854775807 to 2^63, which must never be
+         * converted back to int64_t. */
+        if (noll_int_literal_is_integer(expr->as.number.lexeme)){
+            instruction->int_value = noll_parse_int_literal_bits(expr->as.number.lexeme);
+            instruction->const_int_exact = 1;
+        }
         emit(ctx, instruction);
         *result = destination;
         return;
@@ -2529,6 +2540,42 @@ static void lower_expr(Lowerer *ctx, const Expr *expr, int *result){
                 if (ctx->status != IR_LOWER_OK)
                     return;
                 unary_result_kind = 0;
+            }
+            /* Fold negation of a constant exactly: negating the
+             * double form would round-trip through 2^63 for large
+             * integer literals (e.g. -(9223372036854775807) became
+             * INT64_MIN). Wrapping unsigned negation of the exact
+             * bits preserves float-dialect value via -const_float
+             * (IEEE sign symmetry) and int value exactly. */
+            {
+                int const_kind = 0;
+                int const_exact = 0;
+                int64_t const_int = 0;
+                double const_float = 0.0;
+                if (find_const_temp(ctx, operand, &const_kind, &const_int, &const_float, &const_exact) &&
+                    (const_kind == 1 || (const_kind == 0 && const_exact))){
+                    int64_t negated = (int64_t)(0ULL - (uint64_t)const_int);
+                    free(instruction);
+                    IrInstruction *cinstr = make_instruction(IR_CONST);
+                    if (!cinstr){
+                        ctx->status = IR_LOWER_OUT_OF_MEMORY;
+                        return;
+                    }
+                    cinstr->destination = destination;
+                    set_instr_kind(cinstr, unary_result_kind);
+                    temp_kind_set(ctx, destination, unary_result_kind);
+                    cinstr->int_value = negated;
+                    cinstr->const_int_exact = unary_result_kind == 0;
+                    cinstr->constant_value = unary_result_kind == 1 ? (double)negated : -const_float;
+                    emit(ctx, cinstr);
+                    {
+                        NollType operand_scalar = NOLL_TYPE_INVALID;
+                        if (expr_scalar_type(ctx, expr->as.unary.operand, &operand_scalar))
+                            destination = emit_wrap_to(ctx, destination, operand_scalar);
+                    }
+                    *result = destination;
+                    return;
+                }
             }
         }
         temp_kind_set(ctx, destination, unary_result_kind);

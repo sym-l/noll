@@ -167,7 +167,7 @@ static void test_bad_magic_version_and_trailing(void){
     copy = (IrModule *)1;
     assert(ir_deserialize(data, size, &copy) == IR_SER_UNSUPPORTED_VERSION);
     assert(copy == NULL);
-    data[4] = 9;
+    data[4] = 10;
     unsigned char *with_trailing = malloc(size + 1);
     assert(with_trailing != NULL);
     memcpy(with_trailing, data, size);

@@ -554,6 +554,98 @@ static void test_disjoint_segments_share(void){
     mir_allocation_free(allocation);
     mir_module_free(module);
 }
+static void test_validator_sweep_cases(void){
+    /* Segments in make_straightline: %0 [0,4), %1 [1,3), %2 [2,4),
+     * %3 [3,6), %4 dead definition with hull [4,5). */
+    MirModule *module = make_straightline();
+    MirPhysicalRegister pool_regs[] = {{5, MIR_VALUE_INT}, {6, MIR_VALUE_INT}, {7, MIR_VALUE_INT}};
+    MirRegisterPool pool = {pool_regs, 3};
+    /* Known-valid baseline: %0=5 %1=6 %2=7 %3=6 %4=5 (all sharing
+     * pairs are segment-disjoint). Each case starts from it. */
+    MirAllocation *allocation = allocate_ok(module, &pool);
+    MirFunctionAllocation *function = &allocation->functions[0];
+    mutable_assignment(function, 0)->physical_register = 5;
+    mutable_assignment(function, 1)->physical_register = 6;
+    mutable_assignment(function, 2)->physical_register = 7;
+    mutable_assignment(function, 3)->physical_register = 6;
+    mutable_assignment(function, 4)->physical_register = 5;
+    assert(mir_allocation_validate(module, &pool, allocation) == MIR_ALLOC_OK);
+    /* Baseline sharing pairs are segment-disjoint. */
+    mir_allocation_free(allocation);
+    {
+        MirPhysicalRegister pool4_regs[] = {{5, MIR_VALUE_INT}, {6, MIR_VALUE_INT}, {7, MIR_VALUE_INT}, {8, MIR_VALUE_INT}};
+        MirRegisterPool pool4 = {pool4_regs, 4};
+        allocation = allocate_ok(module, &pool4);
+        function = &allocation->functions[0];
+        mutable_assignment(function, 0)->physical_register = 5;
+        mutable_assignment(function, 1)->physical_register = 6;
+        mutable_assignment(function, 2)->physical_register = 7;
+        mutable_assignment(function, 3)->physical_register = 8;
+        mutable_assignment(function, 4)->physical_register = 6;
+        /* %1 [1,3) and %4 hull [4,5) are disjoint and share 6. */
+        assert(mir_allocation_validate(module, &pool4, allocation) == MIR_ALLOC_OK);
+        mir_allocation_free(allocation);
+        /* Dead definition clobbering a live value must be rejected:
+         * %3 [3,6) overlaps %4 hull [4,5). */
+        allocation = allocate_ok(module, &pool4);
+        function = &allocation->functions[0];
+        mutable_assignment(function, 0)->physical_register = 5;
+        mutable_assignment(function, 1)->physical_register = 6;
+        mutable_assignment(function, 2)->physical_register = 7;
+        mutable_assignment(function, 3)->physical_register = 8;
+        mutable_assignment(function, 4)->physical_register = 8;
+        assert(mir_allocation_validate(module, &pool4, allocation) == MIR_ALLOC_INVALID_ALLOCATION);
+        mir_allocation_free(allocation);
+        /* Overlapping live segments sharing a register: %0/%1. */
+        allocation = allocate_ok(module, &pool4);
+        function = &allocation->functions[0];
+        mutable_assignment(function, 0)->physical_register = 5;
+        mutable_assignment(function, 1)->physical_register = 5;
+        mutable_assignment(function, 2)->physical_register = 7;
+        mutable_assignment(function, 3)->physical_register = 8;
+        mutable_assignment(function, 4)->physical_register = 6;
+        assert(mir_allocation_validate(module, &pool4, allocation) == MIR_ALLOC_INVALID_ALLOCATION);
+        mir_allocation_free(allocation);
+    }
+    /* Spill slots: disjoint pair may share a fresh slot, overlapping
+     * pair may not. */
+    MirRegisterPool empty = {NULL, 0};
+    allocation = allocate_ok(module, &empty);
+    function = &allocation->functions[0];
+    mutable_assignment(function, 1)->spill_slot = 999;
+    mutable_assignment(function, 4)->spill_slot = 999;
+    assert(mir_allocation_validate(module, &empty, allocation) == MIR_ALLOC_OK);
+    mir_allocation_free(allocation);
+    allocation = allocate_ok(module, &empty);
+    function = &allocation->functions[0];
+    mutable_assignment(function, 0)->spill_slot = 998;
+    mutable_assignment(function, 1)->spill_slot = 998;
+    assert(mir_allocation_validate(module, &empty, allocation) == MIR_ALLOC_INVALID_ALLOCATION);
+    mir_allocation_free(allocation);
+    mir_module_free(module);
+
+    /* Move counterparts may share a register even though their
+     * segments overlap at the copy (interference-edge check still
+     * applies and passes: no edge between move source/dest). */
+    module = hand_module(1);
+    MirFunction *fn = hand_function(module, 0, "main", MIR_VALUE_INT);
+    MirBasicBlock *block = hand_block(fn, 3);
+    hand_instr(block, 0, MIR_CONST_INT, 0, -1, -1);
+    block->instructions[0].int_value = 7;
+    hand_instr(block, 1, MIR_MOV, 1, 0, -1);
+    block->instructions[1].kind = MIR_VALUE_INT;
+    hand_instr(block, 2, MIR_RETURN, -1, 1, -1);
+    hand_finalize(fn);
+    MirPhysicalRegister move_pool_regs[] = {{5, MIR_VALUE_INT}, {6, MIR_VALUE_INT}};
+    MirRegisterPool move_pool = {move_pool_regs, 2};
+    allocation = allocate_ok(module, &move_pool);
+    function = &allocation->functions[0];
+    mutable_assignment(function, 1)->physical_register =
+        mutable_assignment(function, 0)->physical_register;
+    assert(mir_allocation_validate(module, &move_pool, allocation) == MIR_ALLOC_OK);
+    mir_allocation_free(allocation);
+    mir_module_free(module);
+}
 int main(void){
     test_straightline_spill_choice();
     test_nonoverlapping_share();
@@ -567,6 +659,7 @@ int main(void){
     test_large_and_deterministic();
     test_allocation_validator_rejects();
     test_validator_transitive_moves();
+    test_validator_sweep_cases();
     test_invalid_pools_and_inputs();
     puts("mir allocation tests passed");
     return 0;

@@ -55,6 +55,8 @@ typedef struct {
     size_t function_count;
 } MirAllocation;
 MirAllocStatus mir_allocate(const MirModule *module, const MirRegisterPool *pool, MirAllocation **out_allocation);
+/* Same allocation using caller-computed analyses (not freed here). */
+MirAllocStatus mir_allocate_with_analyses(const MirModule *module, const MirRegisterPool *pool, const MirLiveness *live, const MirInterference *graph, MirAllocation **out_allocation);
 MirAllocStatus mir_allocation_validate(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation);
 /* Same validation reusing caller-built liveness/interference
  * analyses (ownership stays with the caller). */

@@ -657,7 +657,7 @@ static int phys_used_by_other_vreg(const MirAllocatedFunction *function, int phy
     }
     return 0;
 }
-static int div_magic_params(int64_t divisor, uint64_t *magic_out, int *shift_out, uint64_t *abs_divisor_out){
+static int div_magic_params(int64_t divisor, uint64_t *magic_out, int *shift_out, uint64_t *abs_divisor_out, int *correction_out){
     if (divisor == 0 || divisor == 1 || divisor == -1 || divisor == INT64_MIN)
         return 0;
     uint64_t absolute = divisor > 0 ? (uint64_t)divisor : 0ULL - (uint64_t)divisor;
@@ -689,6 +689,23 @@ static int div_magic_params(int64_t divisor, uint64_t *magic_out, int *shift_out
     *magic_out = quotient_lo + 1;
     *shift_out = shift;
     *abs_divisor_out = absolute;
+    /* The +1 correction after the unsigned multiply is only
+     * needed when the estimate q0 = (|x|*M) >> (64+shift) can fall
+     * one below the true quotient. With M = ceil(2^n/|d|),
+     * n = 64+shift, and r = 2^n mod |d|, the estimate error is
+     * |x|*(|d|-r)/(|d|*2^n) < 1, and it can only push a quotient
+     * with fractional part (|d|-1)/|d| over the next integer when
+     * |d|-r > 2^shift (for |x| <= 2^63, the signed dividend
+     * domain). When r == 0 the multiply is exact. Verified
+     * exhaustively on reduced-width analogues over the signed
+     * domain and by randomized 64-bit differential checks. */
+    {
+        uint64_t rn = 1 % absolute;
+        for (int i = 0; i < total_bits; i++)
+            rn = (rn * 2) % absolute;
+        if (correction_out)
+            *correction_out = !(rn == 0 || absolute - rn <= (1ULL << shift));
+    }
     return 1;
 }
 static int allocated_const_int_value(const MirAllocatedFunction *function, int vreg, int64_t *value_out){
@@ -801,6 +818,94 @@ static int cmp_itof_branch_fusion(const MirAllocatedFunction *function, const Sc
         return 1;
     }
     return 0;
+}
+static X86Mnemonic invert_jcc(X86Mnemonic jcc){
+    switch (jcc){
+    case X86_JE: return X86_JNE;
+    case X86_JNE: return X86_JE;
+    case X86_JL: return X86_JGE;
+    case X86_JGE: return X86_JL;
+    case X86_JLE: return X86_JG;
+    case X86_JG: return X86_JLE;
+    case X86_JB: return X86_JAE;
+    case X86_JAE: return X86_JB;
+    case X86_JBE: return X86_JA;
+    case X86_JA: return X86_JBE;
+    default: return jcc;
+    }
+}
+/* Detects CMP -> BRANCH and CMP -> NOT -> BRANCH patterns ending at
+ * the branch instruction with global allocated index branch_index,
+ * where the comparison result is used only by that branch (not live
+ * after it). Direct conditional-jump emission then replaces
+ * xor/setcc/movzx materialization plus test/jne: the CMP case emits
+ * only the compare, the NOT case (if any) emits nothing, and the
+ * BRANCH case emits the (possibly inverted) jcc on the flags the
+ * compare left. Float predicates use jcc_for_cmp with the floating
+ * condition codes, which are exactly the predicates the existing
+ * setcc materialization used, so unordered/NaN behaviour is
+ * unchanged. */
+/* Pair validation: the CMP at cmp_index fuses with the BRANCH at
+ * branch_index (same block, adjacent or with one NOT between) when
+ * the comparison result is used only by that branch. Checking the
+ * cmp index explicitly matters: a CMP feeding another CMP that
+ * fuses with the branch must still materialize its result. */
+static int cmp_branch_fusion_pair(const MirAllocatedFunction *function, const ScratchInfo *scratch, size_t cmp_index, size_t branch_index, X86Mnemonic *jcc){
+    if (!scratch->live_after_all || branch_index >= scratch->live_total || cmp_index >= branch_index)
+        return 0;
+    for (size_t b = 0; b < function->block_count; b++){
+        const MirAllocatedBlock *block = &function->blocks[b];
+        if (cmp_index < block->start_index || cmp_index >= block->start_index + block->instruction_count)
+            continue;
+        if (!block->reachable)
+            return 0;
+        size_t cmp_local = cmp_index - block->start_index;
+        size_t branch_local = branch_index - block->start_index;
+        if (branch_local != cmp_local + 1 && branch_local != cmp_local + 2)
+            return 0;
+        if (branch_local >= block->instruction_count)
+            return 0;
+        const MirAllocatedInstruction *cmp = &block->instructions[cmp_local];
+        const MirAllocatedInstruction *branch = &block->instructions[branch_local];
+        if (cmp->op != MIR_ALLOC_CMP || branch->op != MIR_ALLOC_BRANCH)
+            return 0;
+        if (cmp->destination.kind != MIR_OPERAND_REGISTER || branch->source1.kind != MIR_OPERAND_REGISTER)
+            return 0;
+        int cmp_vreg = cmp->destination.virtual_register;
+        int branch_vreg = branch->source1.virtual_register;
+        if (cmp_vreg < 0 || branch_vreg < 0)
+            return 0;
+        int floating = cmp->source1.value_kind == MIR_VALUE_FLOAT;
+        if (branch_local == cmp_local + 1){
+            if (branch_vreg != cmp_vreg)
+                return 0;
+            if (live_set_contains(&scratch->live_after_all[branch_index], cmp_vreg))
+                return 0;
+            *jcc = jcc_for_cmp(cmp->binary_op, floating);
+            return 1;
+        }
+        {
+            const MirAllocatedInstruction *not_instr = &block->instructions[cmp_local + 1];
+            if (not_instr->op != MIR_ALLOC_NOT)
+                return 0;
+            if (not_instr->destination.kind != MIR_OPERAND_REGISTER ||
+                not_instr->source1.kind != MIR_OPERAND_REGISTER ||
+                not_instr->destination.virtual_register != branch_vreg ||
+                not_instr->source1.virtual_register != cmp_vreg ||
+                not_instr->destination.value_kind == MIR_VALUE_FLOAT)
+                return 0;
+            if (live_set_contains(&scratch->live_after_all[branch_index], branch_vreg) ||
+                live_set_contains(&scratch->live_after_all[branch_index], cmp_vreg))
+                return 0;
+            *jcc = invert_jcc(jcc_for_cmp(cmp->binary_op, floating));
+            return 1;
+        }
+    }
+    return 0;
+}
+static int cmp_branch_fusion(const MirAllocatedFunction *function, const ScratchInfo *scratch, size_t branch_index, X86Mnemonic *jcc){
+    return cmp_branch_fusion_pair(function, scratch, branch_index - 1, branch_index, jcc) ||
+           (branch_index >= 2 && cmp_branch_fusion_pair(function, scratch, branch_index - 2, branch_index, jcc));
 }
 static X86SelectStatus emit_two_address(const MirAllocatedFunction *function, const MirRegisterPool *pool, const ScratchInfo *scratch, size_t instr_index, X86BasicBlock *block, const MirAllocatedInstruction *input, X86Mnemonic op, X86Operand destination, X86Operand source1, X86Operand source2){
     if (destination.reg == source2.reg && source1.reg != destination.reg && source1.virtual_register != source2.virtual_register){
@@ -1272,7 +1377,11 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
             status = emit_binary_reg(out_block, input, X86_XORPD, destination, mask);
         }
         return status;
-    case MIR_ALLOC_NOT:
+    case MIR_ALLOC_NOT: {
+        X86Mnemonic fused_jcc;
+        if (destination.value_kind != MIR_VALUE_FLOAT &&
+            cmp_branch_fusion_pair(function, scratch, instr_index - 1, instr_index + 1, &fused_jcc))
+            return X86_SELECT_OK;
         if (destination.value_kind != MIR_VALUE_FLOAT){
             int gp_scratch = choose_live_scratch(function, pool, scratch, instr_index, MIR_VALUE_INT, (int[]){(int)source1.reg}, 1);
             if (gp_scratch < 0)
@@ -1320,6 +1429,7 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
                 status = emit_binary_reg(out_block, input, X86_CVTSI2SD, destination, scratch32);
             return status;
         }
+    }
     case MIR_ALLOC_ADD:
     case MIR_ALLOC_SUB:
     case MIR_ALLOC_MUL:
@@ -1432,7 +1542,8 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
             uint64_t magic = 0;
             uint64_t abs_divisor = 0;
             int magic_shift = 0;
-            if (have_const && div_magic_params(divisor_const, &magic, &magic_shift, &abs_divisor) &&
+            int magic_correction = 1;
+            if (have_const && div_magic_params(divisor_const, &magic, &magic_shift, &abs_divisor, &magic_correction) &&
                 !phys_used_by_other_vreg(function, X86_RAX, source1_vreg, input->source2.virtual_register, dest_vreg) &&
                 !phys_used_by_other_vreg(function, X86_RDX, source1_vreg, input->source2.virtual_register, dest_vreg)){
                 int t_scratch = choose_live_scratch(function, pool, scratch, instr_index, MIR_VALUE_INT,
@@ -1490,28 +1601,32 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
                         shift_insn.width_bits = 64;
                         status = emit(out_block, &shift_insn);
                     }
-                    if (status == X86_SELECT_OK)
+                    if (status == X86_SELECT_OK && (magic_correction || input->op == MIR_ALLOC_MOD)){
                         status = emit_mov(out_block, input, X86_MOV, u_op, rdx_op);
-                    if (status == X86_SELECT_OK)
-                        status = emit_mov(out_block, input, X86_MOV, w_op, imm_operand(abs_bits));
-                    if (status == X86_SELECT_OK)
-                        status = emit_binary_reg(out_block, input, X86_IMUL, u_op, w_op);
-                    if (status == X86_SELECT_OK)
-                        status = emit_binary_reg(out_block, input, X86_SUB, t_op, u_op);
-                    if (status == X86_SELECT_OK)
-                        status = emit_binary_reg(out_block, input, X86_XOR, u_op, u_op);
-                    if (status == X86_SELECT_OK)
-                        status = emit_binary_reg(out_block, input, X86_CMP, t_op, w_op);
-                    if (status == X86_SELECT_OK)
-                        status = emit_unary(out_block, input, X86_SETAE, reg_operand((X86Reg)u_scratch, 8, -1, MIR_VALUE_INT));
-                    if (status == X86_SELECT_OK)
-                        status = emit_binary_reg(out_block, input, X86_ADD, rdx_op, u_op);
+                        if (status == X86_SELECT_OK)
+                            status = emit_mov(out_block, input, X86_MOV, w_op, imm_operand(abs_bits));
+                        if (status == X86_SELECT_OK)
+                            status = emit_binary_reg(out_block, input, X86_IMUL, u_op, w_op);
+                        if (status == X86_SELECT_OK)
+                            status = emit_binary_reg(out_block, input, X86_SUB, t_op, u_op);
+                        if (status == X86_SELECT_OK && magic_correction){
+                            status = emit_binary_reg(out_block, input, X86_XOR, u_op, u_op);
+                            if (status == X86_SELECT_OK)
+                                status = emit_binary_reg(out_block, input, X86_CMP, t_op, w_op);
+                            if (status == X86_SELECT_OK)
+                                status = emit_unary(out_block, input, X86_SETAE, reg_operand((X86Reg)u_scratch, 8, -1, MIR_VALUE_INT));
+                            if (status == X86_SELECT_OK)
+                                status = emit_binary_reg(out_block, input, X86_ADD, rdx_op, u_op);
+                        }
+                    }
                     if (status == X86_SELECT_OK && input->op == MIR_ALLOC_MOD){
                         /* T holds the unsigned remainder before the
                          * quotient correction; adjust it, then apply
-                         * the dividend's sign. */
-                        status = emit_binary_reg(out_block, input, X86_IMUL, u_op, w_op);
-                        if (status == X86_SELECT_OK)
+                         * the dividend's sign. Without a correction
+                         * T already holds the exact remainder. */
+                        if (magic_correction)
+                            status = emit_binary_reg(out_block, input, X86_IMUL, u_op, w_op);
+                        if (status == X86_SELECT_OK && magic_correction)
                             status = emit_binary_reg(out_block, input, X86_SUB, t_op, u_op);
                         if (status == X86_SELECT_OK)
                             status = emit_binary_reg(out_block, input, X86_XOR, t_op, s_op);
@@ -1648,6 +1763,16 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
     }
     case MIR_ALLOC_CMP: {
         int floating = source1.value_kind == MIR_VALUE_FLOAT;
+        {
+            X86Mnemonic fused_jcc;
+            if (cmp_branch_fusion_pair(function, scratch, instr_index, instr_index + 1, &fused_jcc) ||
+                cmp_branch_fusion_pair(function, scratch, instr_index, instr_index + 2, &fused_jcc)){
+                /* Result is consumed only by the following branch:
+                 * emit just the compare and let the branch jump on
+                 * its flags. */
+                return emit_binary_reg(out_block, input, floating ? X86_UCOMISD : X86_CMP, source1, source2);
+            }
+        }
         if (!floating && (destination.reg == source1.reg || destination.reg == source2.reg)){
             int gp_scratch = choose_live_scratch(function, pool, scratch, instr_index, MIR_VALUE_INT, (int[]){(int)destination.reg, (int)source1.reg, (int)source2.reg}, 3);
             if (gp_scratch < 0)
@@ -1785,6 +1910,12 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
     }
     case MIR_ALLOC_BRANCH: {
         X86Mnemonic fused_jcc;
+        if (cmp_branch_fusion(function, scratch, instr_index, &fused_jcc)){
+            X86Instruction instruction = make_instruction(fused_jcc, input);
+            instruction.operands[0] = label_operand(input->label_id);
+            instruction.operand_count = 1;
+            return emit(out_block, &instruction);
+        }
         if (cmp_itof_branch_fusion(function, scratch, instr_index, &fused_jcc)){
             X86Instruction instruction = make_instruction(fused_jcc, input);
             instruction.operands[0] = label_operand(input->label_id);

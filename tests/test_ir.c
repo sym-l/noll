@@ -135,9 +135,11 @@ static void test_unary_lowering(void){
     IrModule *module = lower_ok("{ let x = -5; let y = !x; y }");
     const IrFunction *main_fn = find_function(module, "main");
     assert(main_fn != NULL);
-    assert(count_op(main_fn, IR_UNARY) == 2);
+    /* Negation of the constant 5 folds to an exact const at
+     * lowering (Round 8 literal-precision fix); only !x remains
+     * a unary instruction. */
+    assert(count_op(main_fn, IR_UNARY) == 1);
     char *text = printed(module);
-    assert(strstr(text, "- %") != NULL);
     assert(strstr(text, "! %") != NULL);
     free(text);
     ir_module_free(module);

@@ -646,7 +646,13 @@ static X86AbiStatus build_call_setup_agg(const X86MachineFunction *caller, const
         if (status == X86_ABI_OK)
             status = emit_pop(setup, call, reg_op(X86_R11, 64, -1, MIR_VALUE_INT));
     }
-    if (status == X86_ABI_OK && combined)
+    /* Same dead-pair elimination as the scalar path: with no
+     * stack-argument, preserved-xmm, return-slot or SSE-staging
+     * stores between the SUB and the pops, skipping the first
+     * SUB/ADD pair leaves the call-time rsp layout identical. */
+    int agg_middle_stores = stack_bytes != 0 || xmm_count != 0 ||
+        register_return || sse_item_count != 0;
+    if (status == X86_ABI_OK && combined && (agg_middle_stores || gp_item_count == 0))
         status = emit_rsp_imm(setup, call, X86_SUB, (int64_t)combined);
     for (size_t i = 0; i < count && status == X86_ABI_OK; i++){
         if (!arg_on_stack[i]) continue;
@@ -688,7 +694,7 @@ static X86AbiStatus build_call_setup_agg(const X86MachineFunction *caller, const
                 status = emit_mov2(setup, call, mem, reg_op(X86_XMM0, 128, addr->virtual_register, MIR_VALUE_FLOAT));
         }
     }
-    if (status == X86_ABI_OK && combined && gp_item_count)
+    if (status == X86_ABI_OK && combined && gp_item_count && agg_middle_stores)
         status = emit_rsp_imm(setup, call, X86_ADD, (int64_t)combined);
     for (size_t rev = gp_item_count; rev > 0 && status == X86_ABI_OK; rev--){
         AggGpItem *item = &gp_items[rev - 1];
@@ -829,7 +835,19 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
         if (status == X86_ABI_OK)
             status = emit_pop(setup, call, reg_op(X86_R11, 64, -1, MIR_VALUE_INT));
     }
-    if (status == X86_ABI_OK && combined)
+    /* The first SUB/ADD pair around the argument pops below only
+     * exists so the middle stores (stack arguments, preserved xmm,
+     * staged floats) land at final+intpush offsets while the int
+     * argument pushes are still on the stack. When there are no
+     * such stores, the pair is dead: skipping both leaves rsp at
+     * the call exactly as the SUB after the pops (kept) would --
+     * base - gp_bytes - combined, padding included -- so call-time
+     * alignment and the teardown layout are unchanged. With no
+     * register-classified int arguments the second SUB would not
+     * be emitted either, so the first SUB (alignment) is kept. */
+    int middle_stores = stack_bytes != 0 || xmm_count != 0 ||
+        (!direct_float && float_stage_count != 0);
+    if (status == X86_ABI_OK && combined && (middle_stores || int_reg_count == 0))
         status = emit_rsp_imm(setup, call, X86_SUB, (int64_t)combined);
     for (size_t i = 0; i < count && status == X86_ABI_OK; i++){
         if (classes[i].is_stack){
@@ -855,7 +873,7 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
     /* With no register-classified integer arguments there is nothing
      * to pop back up to, so rsp stays lowered across the floating
      * moves and the add/sub pair around them is skipped. */
-    if (status == X86_ABI_OK && combined && int_reg_count)
+    if (status == X86_ABI_OK && combined && int_reg_count && middle_stores)
         status = emit_rsp_imm(setup, call, X86_ADD, (int64_t)combined);
     for (size_t rev = count; rev > 0 && status == X86_ABI_OK; rev--){
         size_t i = rev - 1;
