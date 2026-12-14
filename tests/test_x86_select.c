@@ -1106,12 +1106,46 @@ static void test_typed_branch_fusion(void){
     mir_allocation_free(allocation);
     mir_module_free(mir);
 }
+static int machine_has_displaced_operand(const X86MachineModule *module, int64_t displacement){
+    for (size_t f = 0; f < module->function_count; f++){
+        for (size_t b = 0; b < module->functions[f].block_count; b++){
+            for (size_t i = 0; i < module->functions[f].blocks[b].instruction_count; i++){
+                const X86Instruction *instruction = &module->functions[f].blocks[b].instructions[i];
+                for (size_t o = 0; o < instruction->operand_count; o++){
+                    const X86Operand *operand = &instruction->operands[o];
+                    if (operand->kind == X86_OPERAND_MEMORY && operand->index < 0 &&
+                        operand->slot_kind == X86_SLOT_NONE && operand->displacement == displacement)
+                        return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+static void test_const_offset_folding(void){
+    /* Field accesses p.b/p.c/p.d fold ADD(const) into displacement. */
+    MirModule *mir = lower_mir("{ struct P { a: i64, b: i64, c: i64, d: i64 } fn bump(p: *P, n: i64) -> i64 { let i: i64 = 0; while (i < n) { p.a = p.a + p.b; p.b = p.b + p.c; p.c = p.c + p.d; p.d = p.d + 1; i = i + 1; } return p.a + p.b + p.c + p.d; } fn main() -> i32 { let p: P = P { a: 1, b: 2, c: 3, d: 4 }; print(to_f64(bump(&p, 100))); return 0; } }");
+    MirPhysicalRegister pool_regs[] = {
+        {X86_RCX, MIR_VALUE_INT}, {X86_RSI, MIR_VALUE_INT}, {X86_RDI, MIR_VALUE_INT}, {X86_R8, MIR_VALUE_INT}, {X86_R9, MIR_VALUE_INT},
+        {X86_RBX, MIR_VALUE_INT}, {X86_R12, MIR_VALUE_INT}, {X86_R13, MIR_VALUE_INT}, {X86_R14, MIR_VALUE_INT}, {X86_R15, MIR_VALUE_INT},
+        {X86_XMM1, MIR_VALUE_FLOAT}, {X86_XMM2, MIR_VALUE_FLOAT}
+    };
+    MirRegisterPool pool = {pool_regs, 12};
+    MirAllocation *allocation = NULL;
+    X86MachineModule *machine = select_from_mir(mir, &pool, &allocation);
+    assert(machine_has_displaced_operand(machine, 8));
+    assert(machine_has_displaced_operand(machine, 16));
+    x86_machine_free(machine);
+    mir_allocation_free(allocation);
+    mir_module_free(mir);
+}
 int main(void){
     test_hand_ops_selection_and_evaluation();
     test_mov_selection_and_scaled_addressing();
     test_opcode_coverage_and_lowered_evaluation();
     test_immediate_and_division_conflict();
     test_typed_branch_fusion();
+    test_const_offset_folding();
     test_invalid_operands_and_determinism();
     puts("x86 selection tests passed");
     return 0;

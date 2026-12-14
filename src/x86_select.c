@@ -995,6 +995,7 @@ typedef struct {
     int base_reg;
     int index_reg;
     int scale;
+    int64_t displacement;
     int valid;
 } MemFold;
 static size_t block_vreg_defs(const MirAllocatedBlock *block, int vreg){
@@ -1089,6 +1090,45 @@ static X86SelectStatus compute_mem_folds(const MirAllocatedFunction *function, c
         for (int o = 0; o < 2 && !folds[i].valid; o++){
             const MirAllocatedOperand *base_op = orientations[o][0];
             const MirAllocatedOperand *scaled_op = orientations[o][1];
+            /* Constant-offset folding: ADD(base, const) feeding a
+             * load/store becomes [base + disp] directly. The ADD
+             * is skipped; the constant needs no register. Requires
+             * the base register to survive untouched from the ADD
+             * to the memory op (same clobber discipline as the
+             * scaled form below). */
+            {
+                int64_t offset = 0;
+                if (base_op->kind == MIR_OPERAND_REGISTER && base_op->virtual_register >= 0 &&
+                    fold_const_value(function, scaled_op, &offset) &&
+                    offset >= INT32_MIN && offset <= INT32_MAX &&
+                    !block_def_between(block, base_op->virtual_register, add_index, i)){
+                    X86Operand base_xop;
+                    if (translate_register(pool, base_op, &base_xop) == X86_SELECT_OK){
+                        /* Unlike the scaled form, the ADD's own
+                         * destination may reuse the base register:
+                         * folding keeps the base value intact for
+                         * the load, which is exactly what later
+                         * uses of the base require. */
+                        int clobbered = 0;
+                        for (size_t j = add_index + 1; j < i && !clobbered; j++){
+                            const MirAllocatedInstruction *between = &block->instructions[j];
+                            if (between->destination.kind == MIR_OPERAND_REGISTER &&
+                                between->destination.physical_register == (int)base_xop.reg &&
+                                between->destination.virtual_register != base_op->virtual_register)
+                                clobbered = 1;
+                        }
+                        if (!clobbered){
+                            folds[i].base_reg = (int)base_xop.reg;
+                            folds[i].index_reg = -1;
+                            folds[i].scale = 1;
+                            folds[i].displacement = offset;
+                            folds[i].valid = 1;
+                            skip[add_index] = 1;
+                            continue;
+                        }
+                    }
+                }
+            }
             if (base_op->kind != MIR_OPERAND_REGISTER || scaled_op->kind != MIR_OPERAND_REGISTER ||
                 base_op->virtual_register < 0 || scaled_op->virtual_register < 0)
                 continue;
@@ -1346,6 +1386,7 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
             memory.base = (X86Reg)fold->base_reg;
             memory.index = (X86Reg)fold->index_reg;
             memory.scale = fold->scale;
+            memory.displacement = fold->displacement;
         }
         if (input->int_value == 1 || input->int_value == 2){
             memory.width_bits = 8;
@@ -1371,6 +1412,7 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
             memory.base = (X86Reg)fold->base_reg;
             memory.index = (X86Reg)fold->index_reg;
             memory.scale = fold->scale;
+            memory.displacement = fold->displacement;
         }
         if (input->int_value == 1 || input->int_value == 2)
             memory.width_bits = 8;
