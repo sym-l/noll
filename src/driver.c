@@ -495,6 +495,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             set_diag(diagnostic, stage, status, mir_rewrite_status_string(promote_status), 0, 0);
             goto done;
         }
+        mir_promote_fields(mir);
         MirValidateStatus validate_status = mir_validate(mir);
         if (validate_status != MIR_VALID_OK){
             stage = NOLL_STAGE_MIR_VALIDATE;

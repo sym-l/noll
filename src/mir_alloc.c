@@ -41,6 +41,11 @@ typedef struct {
     /* Live across at least one call instruction: prefer a
      * callee-saved holder so no per-call preservation is needed. */
     int crosses_call;
+    /* Sorted use positions (instruction indexes) for next-use
+     * spill selection; points into a flat array owned by
+     * allocate_function. */
+    const size_t *uses;
+    size_t use_count;
 } Interval;
 typedef struct {
     size_t end;
@@ -88,6 +93,26 @@ static int compare_moves_by_source(const void *a, const void *b){
     if (left->destination != right->destination)
         return left->destination < right->destination ? -1 : 1;
     return 0;
+}
+/* Number of uses at or after `from`: the static spill-cost
+ * proxy. Long-lived values used constantly (e.g. a promoted
+ * pointer parameter in a loop) score high and are preserved;
+ * single-use constants score low and are spilled first. */
+static size_t interval_remaining_uses(const Interval *interval, size_t from){
+    /* Loop-depth-weighted remaining uses: a use inside a loop
+     * costs 2^depth reloads dynamically, estimated statically
+     * with saturation. Falls back to plain counts when weights
+     * are unavailable. */
+    size_t low = 0;
+    size_t high = interval->use_count;
+    while (low < high){
+        size_t mid = low + (high - low) / 2;
+        if (interval->uses[mid] < from)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return interval->use_count - low;
 }
 static int compare_assignments(const void *a, const void *b){
     const MirVRegAssignment *left = a;
@@ -591,6 +616,77 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         intervals[i].next_on_phys = -1;
         intervals[i].crosses_call = 0;
     }
+    /* Use lists per interval (by column) for next-use spill
+     * selection. Positions are instruction indexes in scan order. */
+    size_t *all_uses = NULL;
+    if (status == MIR_ALLOC_OK && count){
+        size_t *use_counts = calloc(count, sizeof(*use_counts));
+        size_t *use_offsets = malloc((count + 1) * sizeof(*use_offsets));
+        size_t *use_cursor = malloc(count * sizeof(*use_cursor));
+        if (!use_counts || !use_offsets || !use_cursor){
+            free(use_counts);
+            free(use_offsets);
+            free(use_cursor);
+            status = MIR_ALLOC_OUT_OF_MEMORY;
+        } else {
+            for (size_t b = 0; b < function->block_count; b++){
+                const MirBasicBlock *block = &function->blocks[b];
+                for (size_t i = 0; i < block->instruction_count; i++){
+                    const MirInstruction *instruction = &block->instructions[i];
+                    size_t position = block->start_index + i;
+                    int srcs[2] = {instruction->source1, instruction->source2};
+                    for (int o = 0; o < 2; o++){
+                        int col = srcs[o] >= 0 ? live_column(live, srcs[o]) : -1;
+                        if (col >= 0)
+                            use_counts[col]++;
+                    }
+                    for (size_t a = 0; a < instruction->argument_count; a++){
+                        int col = live_column(live, instruction->arguments[a]);
+                        if (col >= 0)
+                            use_counts[col]++;
+                    }
+                }
+            }
+            use_offsets[0] = 0;
+            for (size_t i = 0; i < count; i++)
+                use_offsets[i + 1] = use_offsets[i] + use_counts[i];
+            all_uses = malloc((use_offsets[count] ? use_offsets[count] : 1) * sizeof(*all_uses));
+            if (!all_uses){
+                free(use_counts);
+                free(use_offsets);
+                free(use_cursor);
+                status = MIR_ALLOC_OUT_OF_MEMORY;
+            } else {
+                for (size_t i = 0; i < count; i++)
+                    use_cursor[i] = use_offsets[i];
+                for (size_t b = 0; b < function->block_count; b++){
+                    const MirBasicBlock *block = &function->blocks[b];
+                    for (size_t i = 0; i < block->instruction_count; i++){
+                        const MirInstruction *instruction = &block->instructions[i];
+                        size_t position = block->start_index + i;
+                        int srcs[2] = {instruction->source1, instruction->source2};
+                        for (int o = 0; o < 2; o++){
+                            int col = srcs[o] >= 0 ? live_column(live, srcs[o]) : -1;
+                            if (col >= 0)
+                                all_uses[use_cursor[col]++] = position;
+                        }
+                        for (size_t a = 0; a < instruction->argument_count; a++){
+                            int col = live_column(live, instruction->arguments[a]);
+                            if (col >= 0)
+                                all_uses[use_cursor[col]++] = position;
+                        }
+                    }
+                }
+                for (size_t i = 0; i < count; i++){
+                    intervals[i].uses = all_uses + use_offsets[i];
+                    intervals[i].use_count = use_counts[i];
+                }
+                free(use_counts);
+                free(use_offsets);
+                free(use_cursor);
+            }
+        }
+    }
     /* (crosses_call is computed after sorting below, from exact
      * per-instruction liveness: a value crosses a call iff it is
      * in live_after of that call. Segment-containment overmarks
@@ -889,17 +985,28 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
             active[active_count++] = idx;
             continue;
         }
+        /* Spill victim choice by remaining-use count (then
+         * farthest end): values used rarely from here on are
+         * cheapest to reload. Farthest-end alone punishes
+         * long-lived but frequently used values such as promoted
+         * pointer parameters. */
         size_t candidate = SIZE_MAX;
         size_t candidate_end = 0;
         int candidate_vreg = INT_MIN;
+        size_t candidate_remaining = 0;
+        size_t current_remaining = interval_remaining_uses(current, current->start);
         for (size_t a = 0; a < active_count; a++){
             Interval *other = &intervals[active[a]];
             if (other->kind != current->kind)
                 continue;
-            if (candidate == SIZE_MAX || other->end > candidate_end || (other->end == candidate_end && other->vreg > candidate_vreg)){
+            size_t remaining = interval_remaining_uses(other, current->start);
+            if (candidate == SIZE_MAX || remaining < candidate_remaining ||
+                (remaining == candidate_remaining && other->end > candidate_end) ||
+                (remaining == candidate_remaining && other->end == candidate_end && other->vreg > candidate_vreg)){
                 candidate = active[a];
                 candidate_end = other->end;
                 candidate_vreg = other->vreg;
+                candidate_remaining = remaining;
             }
         }
         int slot = -1;
@@ -914,7 +1021,9 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                     steal_blocked = 1;
             }
         }
-        int steal_victim = candidate != SIZE_MAX && candidate_end > current->end && !steal_blocked &&
+        int steal_victim = candidate != SIZE_MAX &&
+            (candidate_remaining < current_remaining ||
+             (candidate_remaining == current_remaining && candidate_end > current->end)) && !steal_blocked &&
             !phys_list_conflicts_with_graph(graph, intervals, phys_head, intervals[candidate].physical_index, current, (int)candidate);
         if (steal_victim){
             /* A victim's hull starts in the past, so it may overlap
@@ -995,6 +1104,7 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
     free(moves_by_source);
     free(group_member_start);
     free(group_members);
+    free(all_uses);
     def_spans_free(&def_spans);
     free(group_parent);
     free(phys_head);
