@@ -27,6 +27,7 @@
 #include "x86_abi.h"
 #include "x86_emit.h"
 #include "x86_elf.h"
+#include "x86_asm.h"
 #include "environment.h"
 static void set_diag(NollDriverDiagnostic *diagnostic, NollStage stage, NollDriverStatus status, const char *message, size_t line, size_t column){
     if (!diagnostic)
@@ -241,6 +242,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     size_t elf_size = 0;
     char *object_path = NULL;
     char *shim_path = NULL;
+    char *asm_temp_path = NULL;
     char *runtime_lib = NULL;
     MirPhysicalRegister abstract_regs[27];
     MirPhysicalRegister resolved_regs[27];
@@ -685,6 +687,84 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             goto done;
         }
     }
+    int assembled_object = 0;
+    if (options->asm_path || options->use_fasm){
+        const char *asm_target = options->asm_path;
+        if (!asm_target){
+            asm_temp_path = with_suffix(output_path, ".noll.s");
+            asm_target = asm_temp_path;
+        }
+        if (!asm_target){
+            stage = NOLL_STAGE_EMIT;
+            status = NOLL_DRIVER_OUT_OF_MEMORY;
+            set_diag(diagnostic, stage, status, x86_asm_status_string(X86_ASM_OUT_OF_MEMORY), 0, 0);
+            goto done;
+        }
+        FILE *asm_file = fopen(asm_target, "wb");
+        if (!asm_file){
+            stage = NOLL_STAGE_EMIT;
+            status = NOLL_DRIVER_IO_ERROR;
+            set_diag(diagnostic, stage, status, "cannot write assembly file", 0, 0);
+            goto done;
+        }
+        const char *assembler = getenv("NOLL_FASM");
+        if (!assembler || !assembler[0])
+            assembler = "fasm";
+        int asm_fasm_syntax = options->use_fasm && !strstr(assembler, "nasm");
+        X86AsmStatus asm_status = x86_asm_write(machine, asm_file, asm_fasm_syntax,
+                                                options->object_only ? NULL : "noll_main_entry");
+        int asm_close_rc = fclose(asm_file);
+        if (asm_status != X86_ASM_OK || asm_close_rc != 0){
+            stage = NOLL_STAGE_EMIT;
+            status = asm_status == X86_ASM_OUT_OF_MEMORY ? NOLL_DRIVER_OUT_OF_MEMORY : NOLL_DRIVER_IO_ERROR;
+            set_diag(diagnostic, stage, status, x86_asm_status_string(asm_status), 0, 0);
+            goto done;
+        }
+        if (!options->use_fasm){
+            status = NOLL_DRIVER_OK;
+            goto done;
+        }
+        {
+            const char *asm_obj_target = output_path;
+            if (!options->object_only){
+                object_path = with_suffix(output_path, ".noll.o");
+                asm_obj_target = object_path;
+            }
+            if (!asm_obj_target || !path_is_shell_safe(assembler) ||
+                !path_is_shell_safe(asm_target) || !path_is_shell_safe(asm_obj_target)){
+                stage = NOLL_STAGE_LINK;
+                status = NOLL_DRIVER_INVALID_OPTIONS;
+                set_diag(diagnostic, stage, status, "assembler path contains unsupported characters", 0, 0);
+                goto done;
+            }
+            size_t cmd_length = strlen(assembler) + strlen(asm_target) + strlen(asm_obj_target) + 32;
+            char *cmd = malloc(cmd_length);
+            if (!cmd){
+                stage = NOLL_STAGE_LINK;
+                status = NOLL_DRIVER_OUT_OF_MEMORY;
+                set_diag(diagnostic, stage, status, "out of memory", 0, 0);
+                goto done;
+            }
+            if (strstr(assembler, "nasm"))
+                snprintf(cmd, cmd_length, "%s -f elf64 -o %s %s", assembler, asm_obj_target, asm_target);
+            else
+                snprintf(cmd, cmd_length, "%s %s %s", assembler, asm_target, asm_obj_target);
+            int asm_rc = system(cmd);
+            free(cmd);
+            if (asm_rc != 0){
+                stage = NOLL_STAGE_LINK;
+                status = NOLL_DRIVER_LINK_FAILED;
+                set_diag(diagnostic, stage, status, "external assembler failed", 0, 0);
+                goto done;
+            }
+            assembled_object = 1;
+            if (options->object_only){
+                status = NOLL_DRIVER_OK;
+                goto done;
+            }
+        }
+    }
+    if (!assembled_object){
     {
         X86EmitStatus emit_status = x86_emit_module(machine, &emitted);
         if (emit_status == X86_EMIT_OUT_OF_MEMORY){
@@ -722,6 +802,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             goto done;
         }
     }
+    }
     if (options->object_only){
         if (!write_file(output_path, elf, elf_size)){
             stage = NOLL_STAGE_ELF;
@@ -738,7 +819,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             set_diag(diagnostic, stage, status, "out of memory", 0, 0);
             goto done;
         }
-        if (!write_file(object_path, elf, elf_size)){
+        if (!assembled_object && !write_file(object_path, elf, elf_size)){
             stage = NOLL_STAGE_ELF;
             status = NOLL_DRIVER_IO_ERROR;
             set_diag(diagnostic, stage, status, "cannot write object file", 0, 0);
@@ -784,6 +865,10 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
 done:
     if (object_path)
         remove(object_path);
+    if (asm_temp_path){
+        remove(asm_temp_path);
+        free(asm_temp_path);
+    }
     if (shim_path)
         remove(shim_path);
     free(runtime_lib);
@@ -828,6 +913,8 @@ static void print_usage(FILE *stream){
         "  --dump-mir <file>     dump MIR to a file\n"
         "  --dump-machine <file> dump Machine IR to a file\n"
         "  --dump-code <file>    dump emitted machine code as hex\n"
+        "  --emit-asm <file>     write assembly listing (NASM syntax)\n"
+        "  --fasm                assemble with fasm (or $NOLL_FASM) and link\n"
         "  --version             print version and exit\n"
         "  --help, -h            print this help and exit\n");
 }
@@ -919,6 +1006,14 @@ int noll_driver_main(int argc, char **argv){
             joined[have++] = ' ';
             strcpy(joined + have, path);
             options.extern_args = joined;
+        } else if (strcmp(arg, "--emit-asm") == 0){
+            if (i + 1 >= argc){
+                fprintf(stderr, "noll: error: option --emit-asm requires a path\n");
+                return 2;
+            }
+            options.asm_path = argv[++i];
+        } else if (strcmp(arg, "--fasm") == 0){
+            options.use_fasm = 1;
         } else if (strcmp(arg, "--dump-mir") == 0 || strcmp(arg, "--dump-machine") == 0 || strcmp(arg, "--dump-code") == 0){
             if (i + 1 >= argc){
                 fprintf(stderr, "noll: error: option %s requires an argument\n", arg);

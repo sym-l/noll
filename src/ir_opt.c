@@ -1121,7 +1121,7 @@ static int inline_eligible(const IrModule *module, size_t callee_index){
                 return 0;
         }
     }
-    if (!callee->instruction_count || callee->instruction_count > 40)
+    if (!callee->instruction_count || callee->instruction_count > 96)
         return 0;
     unsigned char *visited = calloc(module->function_count ? module->function_count : 1, 1);
     if (!visited)
@@ -1233,7 +1233,7 @@ IrOptStatus ir_inline_small(IrModule *module){
         IrFunction *caller = &module->functions[ci];
         int inlined_here = 0;
         int progress = 1;
-        while (progress && inlined_here < 16){
+        while (progress && inlined_here < 48){
             progress = 0;
             size_t site = 0;
             size_t callee_index = 0;

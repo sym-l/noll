@@ -67,6 +67,16 @@ typedef struct {
     const char *dump_machine_path;
     const char *dump_code_path;
     const char *extern_args;
+    /* Assembly-text backend: when asm_path is set, write the
+     * assembly listing there (NASM syntax, or FASM syntax when
+     * use_fasm is also set) instead of running emit/elf. When
+     * use_fasm is set without asm_path, assembly is written to a
+     * sibling .noll.s temp file and assembled to an ELF object by
+     * the external assembler ($NOLL_FASM or "fasm"; a tool whose
+     * name contains "nasm" is invoked with NASM arguments and
+     * NASM syntax), then linked as usual. */
+    const char *asm_path;
+    int use_fasm;
 } NollDriverOptions;
 typedef struct {
     NollStage stage;

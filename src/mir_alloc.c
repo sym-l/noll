@@ -38,6 +38,9 @@ typedef struct {
     int physical_index;
     int spill_slot;
     int next_on_phys;
+    /* Live across at least one call instruction: prefer a
+     * callee-saved holder so no per-call preservation is needed. */
+    int crosses_call;
 } Interval;
 typedef struct {
     size_t end;
@@ -467,25 +470,38 @@ static int phys_list_conflicts_with_graph(const MirFunctionInterference *graph, 
     }
     return 0;
 }
-static int find_free_physical(const MirRegisterPool *pool, const Interval *intervals, const size_t *active, size_t active_count, int kind, const Interval *current, const int *group_parent, int current_index, const MirFunctionInterference *graph, const int *phys_head){
+static int find_free_physical(const MirRegisterPool *pool, const Interval *intervals, const size_t *active, size_t active_count, int kind, const Interval *current, const int *group_parent, int current_index, const MirFunctionInterference *graph, const int *phys_head, int prefer_callee){
     kind = pool_kind_for(kind);
-    for (size_t p = 0; p < pool->register_count; p++){
-        if ((int)pool->registers[p].kind != kind)
-            continue;
-        int used = 0;
-        for (size_t a = 0; a < active_count; a++){
-            const Interval *other = &intervals[active[a]];
-            if (other->physical_index != (int)p)
+    for (int pass = 0; pass < 2; pass++){
+        if (pass == 1 && !prefer_callee)
+            break;
+        for (size_t p = 0; p < pool->register_count; p++){
+            if ((int)pool->registers[p].kind != kind)
                 continue;
-            if (group_parent && dsu_find((int *)group_parent, (int)active[a]) == dsu_find((int *)group_parent, current_index))
+            /* Pass 0 tries only callee-saved holders (for values
+             * live across a call); pass 1 the rest. With no
+             * preference the single pass keeps pool order. */
+            if (prefer_callee && pass == 0 && !pool->registers[p].callee_saved)
                 continue;
-            if (intervals_overlap(other, current)){
-                used = 1;
-                break;
+            if (prefer_callee && pass == 1 && pool->registers[p].callee_saved)
+                continue;
+            int used = 0;
+            for (size_t a = 0; a < active_count; a++){
+                const Interval *other = &intervals[active[a]];
+                if (other->physical_index != (int)p)
+                    continue;
+                if (group_parent && dsu_find((int *)group_parent, (int)active[a]) == dsu_find((int *)group_parent, current_index))
+                    continue;
+                if (intervals_overlap(other, current)){
+                    used = 1;
+                    break;
+                }
             }
+            if (!used && !phys_list_conflicts_with_graph(graph, intervals, phys_head, (int)p, current, -1))
+                return (int)p;
         }
-        if (!used && !phys_list_conflicts_with_graph(graph, intervals, phys_head, (int)p, current, -1))
-            return (int)p;
+        if (!prefer_callee)
+            break;
     }
     return -1;
 }
@@ -522,6 +538,11 @@ static MirAllocStatus push_free_slot(int **free_slots, size_t *free_count, size_
     }
     (*free_slots)[(*free_count)++] = slot;
     return MIR_ALLOC_OK;
+}
+static int compare_ints_alloc(const void *a, const void *b){
+    int left = *(const int *)a;
+    int right = *(const int *)b;
+    return (left > right) - (left < right);
 }
 static MirAllocStatus allocate_function(const MirModule *module, const MirFunction *function, const MirFunctionLiveness *live, const MirFunctionInterference *graph, const MirRegisterPool *pool, MirFunctionAllocation *out){
     memset(out, 0, sizeof(*out));
@@ -568,6 +589,80 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         intervals[i].physical_index = -1;
         intervals[i].spill_slot = -1;
         intervals[i].next_on_phys = -1;
+        intervals[i].crosses_call = 0;
+    }
+    /* Mark intervals live strictly across a call instruction
+     * (segment start < call position < segment end): those values
+     * survive the call and prefer callee-saved holders. */
+    if (status == MIR_ALLOC_OK && count){
+        size_t call_count = 0;
+        for (size_t b = 0; b < function->block_count; b++)
+            for (size_t i = 0; i < function->blocks[b].instruction_count; i++)
+                if (function->blocks[b].instructions[i].op == MIR_CALL ||
+                    function->blocks[b].instructions[i].op == MIR_INDIRECT_CALL)
+                    call_count++;
+        if (call_count){
+            size_t *call_positions = malloc(call_count * sizeof(*call_positions));
+            int *call_dests = malloc(call_count * sizeof(*call_dests));
+            if (!call_positions || !call_dests){
+                free(call_positions);
+                free(call_dests);
+                status = MIR_ALLOC_OUT_OF_MEMORY;
+            }
+            else {
+                size_t filled = 0;
+                for (size_t b = 0; b < function->block_count; b++)
+                    for (size_t i = 0; i < function->blocks[b].instruction_count; i++)
+                        if (function->blocks[b].instructions[i].op == MIR_CALL ||
+                            function->blocks[b].instructions[i].op == MIR_INDIRECT_CALL){
+                            call_positions[filled] = function->blocks[b].start_index + i;
+                            call_dests[filled] = function->blocks[b].instructions[i].destination;
+                            filled++;
+                        }
+                /* Positions are already in ascending block order,
+                 * but sort defensively by position keeping dests
+                 * paired via the same permutation: use a simple
+                 * insertion check by sorting indices is overkill;
+                 * blocks are stored in start_index order, so do a
+                 * cheap verification sort of pairs. */
+                for (size_t a = 1; a < call_count; a++){
+                    size_t pos = call_positions[a];
+                    int dest = call_dests[a];
+                    size_t b2 = a;
+                    while (b2 > 0 && call_positions[b2 - 1] > pos){
+                        call_positions[b2] = call_positions[b2 - 1];
+                        call_dests[b2] = call_dests[b2 - 1];
+                        b2--;
+                    }
+                    call_positions[b2] = pos;
+                    call_dests[b2] = dest;
+                }
+                for (size_t i = 0; i < count; i++){
+                    Interval *interval = &intervals[i];
+                    for (size_t s = 0; s < interval->segment_count && !interval->crosses_call; s++){
+                        /* Live across a call when the segment
+                         * covers its position (start <= pos < end):
+                         * segments starting at the call are live-in
+                         * values, except the call's own destination
+                         * whose value comes from the callee. */
+                        size_t lo = 0;
+                        size_t hi = call_count;
+                        while (lo < hi){
+                            size_t mid = lo + (hi - lo) / 2;
+                            if (call_positions[mid] < interval->segments[s].start)
+                                lo = mid + 1;
+                            else
+                                hi = mid;
+                        }
+                        if (lo < call_count && call_positions[lo] < interval->segments[s].end &&
+                            !(call_positions[lo] == interval->segments[s].start && call_dests[lo] == interval->vreg))
+                            interval->crosses_call = 1;
+                    }
+                }
+                free(call_positions);
+                free(call_dests);
+            }
+        }
     }
     if (status == MIR_ALLOC_OK && count > 1)
         qsort(intervals, count, sizeof(*intervals), compare_intervals);
@@ -698,6 +793,10 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
             free(group_cursor);
         }
     }
+    int pool_has_callee = 0;
+    for (size_t pi = 0; pi < pool->register_count; pi++)
+        if (pool->registers[pi].callee_saved)
+            pool_has_callee = 1;
     double profile_t1 = mir_profile_now();
     size_t active_count = 0;
     size_t spilled_count = 0;
@@ -751,7 +850,8 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                         intervals_overlap(&intervals[active[a]], current))
                         in_use = 1;
                 }
-                if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current, -1))
+                if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current, -1) &&
+                    !(current->crosses_call && pool_has_callee && !pool->registers[candidate].callee_saved))
                     physical = candidate;
             }
         }
@@ -786,7 +886,8 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                             intervals_overlap(&intervals[active[a]], current))
                             in_use = 1;
                     }
-                    if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current, -1))
+                    if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current, -1) &&
+                        !(current->crosses_call && pool_has_callee && !pool->registers[candidate].callee_saved))
                         physical = candidate;
                 }
             }
@@ -807,12 +908,13 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                         intervals_overlap(&intervals[active[a]], current))
                         in_use = 1;
                 }
-                if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current, -1))
+                if (!in_use && !phys_list_conflicts_with_graph(graph, intervals, phys_head, candidate, current, -1) &&
+                    !(current->crosses_call && pool_has_callee && !pool->registers[candidate].callee_saved))
                     physical = candidate;
             }
         }
         if (physical < 0)
-            physical = find_free_physical(pool, intervals, active, active_count, current->kind, current, group_parent, (int)idx, graph, phys_head);
+            physical = find_free_physical(pool, intervals, active, active_count, current->kind, current, group_parent, (int)idx, graph, phys_head, current->crosses_call);
         if (physical >= 0 && phys_list_conflicts_with_graph(graph, intervals, phys_head, physical, current, -1))
             physical = -1;
         if (physical >= 0){
@@ -1046,11 +1148,6 @@ static int compare_sweep_entries(const void *a, const void *b){
     if (left->member != right->member)
         return left->member < right->member ? -1 : 1;
     return 0;
-}
-static int compare_ints_alloc(const void *a, const void *b){
-    int left = *(const int *)a;
-    int right = *(const int *)b;
-    return (left > right) - (left < right);
 }
 static MirAllocStatus mir_allocation_validate_with_analyses(const MirModule *module, const MirRegisterPool *pool, const MirAllocation *allocation, const MirLiveness *live, const MirInterference *graph){
     MirAllocStatus status = MIR_ALLOC_OK;

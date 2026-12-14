@@ -27,6 +27,11 @@ typedef enum {
 typedef struct {
     int id;
     MirValueKind kind;
+    /* Optional target hint (zero from older initializers): the
+     * register is callee-saved, so values live across a call are
+     * preferentially assigned to it, avoiding per-call
+     * preservation pushes. */
+    int callee_saved;
 } MirPhysicalRegister;
 typedef struct {
     const MirPhysicalRegister *registers;

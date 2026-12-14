@@ -1435,6 +1435,74 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
     case MIR_ALLOC_MUL:
     case MIR_ALLOC_AND:
     case MIR_ALLOC_OR:
+        if (input->op == MIR_ALLOC_MUL && destination.value_kind != MIR_VALUE_FLOAT){
+            /* Constant-multiplier strength reduction: lea for
+             * 3/5/9, shl for powers of two, xor for 0, neg for -1.
+             * The constant comes from an immediate operand or a
+             * single-definition const vreg (allocated_const_int_value,
+             * as in division). Same wrapping semantics: lea/shl
+             * arithmetic is modulo 2^64 exactly like imul. */
+            int64_t const_val = 0;
+            int have_const = 0;
+            X86Operand multiplicand = source1;
+            if (source2.kind == MIR_OPERAND_IMMEDIATE_INT){
+                const_val = source2.immediate;
+                have_const = 1;
+            } else if (source2.kind == MIR_OPERAND_REGISTER &&
+                       allocated_const_int_value(function, source2.virtual_register, &const_val)){
+                have_const = 1;
+            } else if (source1.kind == MIR_OPERAND_IMMEDIATE_INT){
+                const_val = source1.immediate;
+                have_const = 1;
+                multiplicand = source2;
+            } else if (source1.kind == MIR_OPERAND_REGISTER &&
+                       allocated_const_int_value(function, source1.virtual_register, &const_val)){
+                have_const = 1;
+                multiplicand = source2;
+            }
+            if (have_const && destination.kind == X86_OPERAND_REGISTER &&
+                multiplicand.kind == X86_OPERAND_REGISTER){
+                if (const_val == 0)
+                    return emit_binary_reg(out_block, input, X86_XOR, destination, destination);
+                if (const_val == 1)
+                    return emit_mov(out_block, input, X86_MOV, destination, multiplicand);
+                if (const_val == 3 || const_val == 5 || const_val == 9){
+                    X86Operand mem = mem_operand(X86_SLOT_NONE, -1, 64, MIR_VALUE_INT, NULL);
+                    mem.base = multiplicand.reg;
+                    mem.index = multiplicand.reg;
+                    mem.scale = (int)(const_val - 1);
+                    mem.displacement = 0;
+                    mem.virtual_register = multiplicand.virtual_register;
+                    X86Instruction instruction = make_instruction(X86_LEA, input);
+                    instruction.operands[0] = destination;
+                    instruction.operands[1] = mem;
+                    instruction.operand_count = 2;
+                    instruction.width_bits = 64;
+                    return emit(out_block, &instruction);
+                }
+                if (const_val > 0 && (const_val & (const_val - 1)) == 0){
+                    int shift = 0;
+                    while ((1LL << shift) < const_val)
+                        shift++;
+                    status = emit_mov(out_block, input, X86_MOV, destination, multiplicand);
+                    if (status == X86_SELECT_OK){
+                        X86Instruction instruction = make_instruction(X86_SHL, input);
+                        instruction.operands[0] = destination;
+                        instruction.operands[1] = imm_operand(shift);
+                        instruction.operand_count = 2;
+                        instruction.width_bits = 64;
+                        status = emit(out_block, &instruction);
+                    }
+                    return status;
+                }
+                if (const_val == -1){
+                    status = emit_mov(out_block, input, X86_MOV, destination, multiplicand);
+                    if (status == X86_SELECT_OK)
+                        status = emit_unary(out_block, input, X86_NEG, destination);
+                    return status;
+                }
+            }
+        }
         if (destination.value_kind == MIR_VALUE_FLOAT && (input->op == MIR_ALLOC_AND || input->op == MIR_ALLOC_OR)){
             int gp_scratch = choose_live_scratch(function, pool, scratch, instr_index, MIR_VALUE_INT, NULL, 0);
             int xmm_scratch = choose_live_scratch(function, pool, scratch, instr_index, MIR_VALUE_FLOAT, (int[]){(int)source1.reg, (int)source2.reg, (int)destination.reg}, 3);

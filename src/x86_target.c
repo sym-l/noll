@@ -145,6 +145,7 @@ X86TargetStatus x86_resolve_pool(const MirRegisterPool *pool, const X86RegisterM
             return status;
         out_registers[p].id = (int)physical;
         out_registers[p].kind = pool->registers[p].kind;
+        out_registers[p].callee_saved = x86_register_info(physical)->callee_saved;
     }
     out_pool->registers = out_registers;
     out_pool->register_count = pool->register_count;
