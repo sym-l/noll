@@ -2054,4 +2054,3 @@ void mir_analyze_nonneg(MirModule *module){
         free(ids);
     }
 }
-

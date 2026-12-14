@@ -283,6 +283,41 @@ static int loop_reduce_while_in_block(LoopWalk *walk, Stmt *block, size_t index)
             stmt_free(replacement);
         return 0;
     }
+    if (is_le){
+        /* Audit fix (Round 13): with bound == INT64_MAX the
+         * original loop increments i past INT64_MAX, wraps to
+         * INT64_MIN, and never terminates. The closed form
+         * would terminate, changing observable behavior. Keep
+         * the original loop behind a runtime guard for exactly
+         * that bound; use the closed form otherwise, where
+         * trips = bound - 1 <= INT64_MAX - 1 and trips + 1
+         * cannot overflow. */
+        char guard_source[512];
+        int guard_written = snprintf(guard_source, sizeof(guard_source),
+            "{ if (%s == 9223372036854775807) { } else { } }", bound);
+        if (guard_written < 0 || (size_t)guard_written >= sizeof(guard_source)){
+            stmt_free(replacement);
+            return 0;
+        }
+        Lexer guard_lexer;
+        Parser guard_parser;
+        lexer_init(&guard_lexer, guard_source);
+        parser_init(&guard_parser, &guard_lexer);
+        Stmt *guard_block = parser_parse_statement(&guard_parser);
+        if (!guard_block || guard_parser.current.kind != TOKEN_EOF ||
+            guard_block->kind != STMT_BLOCK || guard_block->as.block.statement_count != 1 ||
+            guard_block->as.block.statements[0]->kind != STMT_IF){
+            if (guard_block)
+                stmt_free(guard_block);
+            stmt_free(replacement);
+            return 0;
+        }
+        Stmt *guard_if = guard_block->as.block.statements[0];
+        guard_if->as.if_statement.then_branch = stmt;
+        guard_if->as.if_statement.else_branch = replacement;
+        block->as.block.statements[index] = guard_block;
+        return 1;
+    }
     stmt_free(stmt);
     block->as.block.statements[index] = replacement;
     return 1;
