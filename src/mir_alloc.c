@@ -591,81 +591,44 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         intervals[i].next_on_phys = -1;
         intervals[i].crosses_call = 0;
     }
-    /* Mark intervals live strictly across a call instruction
-     * (segment start < call position < segment end): those values
-     * survive the call and prefer callee-saved holders. */
-    if (status == MIR_ALLOC_OK && count){
-        size_t call_count = 0;
-        for (size_t b = 0; b < function->block_count; b++)
-            for (size_t i = 0; i < function->blocks[b].instruction_count; i++)
-                if (function->blocks[b].instructions[i].op == MIR_CALL ||
-                    function->blocks[b].instructions[i].op == MIR_INDIRECT_CALL)
-                    call_count++;
-        if (call_count){
-            size_t *call_positions = malloc(call_count * sizeof(*call_positions));
-            int *call_dests = malloc(call_count * sizeof(*call_dests));
-            if (!call_positions || !call_dests){
-                free(call_positions);
-                free(call_dests);
-                status = MIR_ALLOC_OUT_OF_MEMORY;
-            }
-            else {
-                size_t filled = 0;
-                for (size_t b = 0; b < function->block_count; b++)
-                    for (size_t i = 0; i < function->blocks[b].instruction_count; i++)
-                        if (function->blocks[b].instructions[i].op == MIR_CALL ||
-                            function->blocks[b].instructions[i].op == MIR_INDIRECT_CALL){
-                            call_positions[filled] = function->blocks[b].start_index + i;
-                            call_dests[filled] = function->blocks[b].instructions[i].destination;
-                            filled++;
-                        }
-                /* Positions are already in ascending block order,
-                 * but sort defensively by position keeping dests
-                 * paired via the same permutation: use a simple
-                 * insertion check by sorting indices is overkill;
-                 * blocks are stored in start_index order, so do a
-                 * cheap verification sort of pairs. */
-                for (size_t a = 1; a < call_count; a++){
-                    size_t pos = call_positions[a];
-                    int dest = call_dests[a];
-                    size_t b2 = a;
-                    while (b2 > 0 && call_positions[b2 - 1] > pos){
-                        call_positions[b2] = call_positions[b2 - 1];
-                        call_dests[b2] = call_dests[b2 - 1];
-                        b2--;
-                    }
-                    call_positions[b2] = pos;
-                    call_dests[b2] = dest;
-                }
-                for (size_t i = 0; i < count; i++){
-                    Interval *interval = &intervals[i];
-                    for (size_t s = 0; s < interval->segment_count && !interval->crosses_call; s++){
-                        /* Live across a call when the segment
-                         * covers its position (start <= pos < end):
-                         * segments starting at the call are live-in
-                         * values, except the call's own destination
-                         * whose value comes from the callee. */
-                        size_t lo = 0;
-                        size_t hi = call_count;
-                        while (lo < hi){
-                            size_t mid = lo + (hi - lo) / 2;
-                            if (call_positions[mid] < interval->segments[s].start)
-                                lo = mid + 1;
-                            else
-                                hi = mid;
-                        }
-                        if (lo < call_count && call_positions[lo] < interval->segments[s].end &&
-                            !(call_positions[lo] == interval->segments[s].start && call_dests[lo] == interval->vreg))
-                            interval->crosses_call = 1;
-                    }
-                }
-                free(call_positions);
-                free(call_dests);
-            }
-        }
-    }
+    /* (crosses_call is computed after sorting below, from exact
+     * per-instruction liveness: a value crosses a call iff it is
+     * in live_after of that call. Segment-containment overmarks
+     * call arguments, which are used by the call but dead after
+     * it and need no preservation.) */
     if (status == MIR_ALLOC_OK && count > 1)
         qsort(intervals, count, sizeof(*intervals), compare_intervals);
+    if (status == MIR_ALLOC_OK && count){
+        int *by_column = malloc(count * sizeof(*by_column));
+        if (!by_column)
+            status = MIR_ALLOC_OUT_OF_MEMORY;
+        else {
+            for (size_t i = 0; i < count; i++)
+                by_column[intervals[i].column] = (int)i;
+            for (size_t b = 0; b < function->block_count; b++){
+                const MirBasicBlock *block = &function->blocks[b];
+                if (b >= live->block_count)
+                    break;
+                for (size_t i = 0; i < block->instruction_count; i++){
+                    const MirInstruction *call = &block->instructions[i];
+                    if (call->op != MIR_CALL && call->op != MIR_INDIRECT_CALL)
+                        continue;
+                    if (i >= live->blocks[b].instruction_count)
+                        continue;
+                    const MirRegisterSet *after = &live->blocks[b].instructions[i].live_after;
+                    for (size_t r = 0; r < after->register_count; r++){
+                        int vreg = after->registers[r];
+                        if (vreg == call->destination)
+                            continue;
+                        int column = live_column(live, vreg);
+                        if (column >= 0)
+                            intervals[by_column[column]].crosses_call = 1;
+                    }
+                }
+            }
+            free(by_column);
+        }
+    }
     double profile_t0 = mir_profile_now();
     if (mir_profile_enabled()) fprintf(stderr, "mir_alloc build ms=%.3f vregs=%zu\n", profile_t0 * 1e3, count);
     if (status == MIR_ALLOC_OK && graph && graph->move_count){

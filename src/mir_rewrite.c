@@ -468,6 +468,7 @@ static MirRewriteStatus rewrite_function(const MirFunction *function, const MirF
             rebuilt.source1 = operand_none();
             rebuilt.source2 = operand_none();
             rebuilt.int_value = instruction->int_value;
+            rebuilt.known_nonneg = instruction->known_nonneg;
             rebuilt.float_value = instruction->float_value;
             rebuilt.slot_id = instruction->slot_id;
             rebuilt.label_id = instruction->label_id;

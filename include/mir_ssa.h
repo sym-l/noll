@@ -46,4 +46,8 @@ MirSsaStatus mir_ssa_build(MirModule *module);
  * and every phi argument is filled in. */
 MirSsaStatus mir_ssa_validate(const MirModule *module);
 MirSsaStatus mir_ssa_eliminate_phis(MirModule *module);
+/* Interval sign analysis: sets known_nonneg on instructions whose
+ * defined value is proved >= 0. Best effort: on any failure all
+ * flags stay zero and consumers fall back to general code. */
+void mir_analyze_nonneg(MirModule *module);
 #endif

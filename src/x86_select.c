@@ -657,6 +657,32 @@ static int phys_used_by_other_vreg(const MirAllocatedFunction *function, int phy
     }
     return 0;
 }
+/* Dividend sign proof for the magic-division fast path: an
+ * immediate >= 0, or a vreg whose every definition carries
+ * known_nonneg from mir_analyze_nonneg (reload/spill staging
+ * instructions are not definitions for this purpose). */
+static int dividend_nonneg(const MirAllocatedFunction *function, const X86Operand *source1){
+    if (source1->kind == X86_OPERAND_IMMEDIATE)
+        return source1->immediate >= 0;
+    if (source1->virtual_register < 0)
+        return 0;
+    int found = 0;
+    for (size_t b = 0; b < function->block_count; b++){
+        const MirAllocatedBlock *block = &function->blocks[b];
+        for (size_t i = 0; i < block->instruction_count; i++){
+            const MirAllocatedInstruction *instruction = &block->instructions[i];
+            if (instruction->op == MIR_ALLOC_RELOAD || instruction->op == MIR_ALLOC_SPILL_STORE)
+                continue;
+            if (instruction->destination.virtual_register == source1->virtual_register &&
+                instruction->destination.kind == MIR_OPERAND_REGISTER){
+                found = 1;
+                if (!instruction->known_nonneg)
+                    return 0;
+            }
+        }
+    }
+    return found;
+}
 static int div_magic_params(int64_t divisor, uint64_t *magic_out, int *shift_out, uint64_t *abs_divisor_out, int *correction_out){
     if (divisor == 0 || divisor == 1 || divisor == -1 || divisor == INT64_MIN)
         return 0;
@@ -1586,6 +1612,42 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
                 status = emit_binary_reg(out_block, input, input->op == MIR_ALLOC_AND ? X86_AND : X86_OR, destination, scratch64);
             return status;
         }
+        if ((input->op == MIR_ALLOC_ADD || input->op == MIR_ALLOC_SUB) &&
+            destination.value_kind != MIR_VALUE_FLOAT &&
+            destination.kind == X86_OPERAND_REGISTER){
+            /* Add/subtract a small constant directly: one mov
+             * (skipped when dest already holds source1) plus a
+             * single imm-form add/sub, instead of materializing
+             * the constant into a scratch register. */
+            int64_t const_val = 0;
+            int have_const = 0;
+            X86Operand multiplicand = source1;
+            if (source2.kind == MIR_OPERAND_IMMEDIATE_INT){
+                const_val = source2.immediate;
+                have_const = 1;
+            } else if (source2.kind == MIR_OPERAND_REGISTER &&
+                       allocated_const_int_value(function, source2.virtual_register, &const_val)){
+                have_const = 1;
+            } else if (input->op == MIR_ALLOC_ADD && source1.kind == MIR_OPERAND_IMMEDIATE_INT){
+                const_val = source1.immediate;
+                have_const = 1;
+                multiplicand = source2;
+            } else if (input->op == MIR_ALLOC_ADD && source1.kind == MIR_OPERAND_REGISTER &&
+                       allocated_const_int_value(function, source1.virtual_register, &const_val)){
+                have_const = 1;
+                multiplicand = source2;
+            }
+            if (have_const && const_val >= INT32_MIN && const_val <= INT32_MAX &&
+                (multiplicand.kind == X86_OPERAND_REGISTER || multiplicand.kind == X86_OPERAND_MEMORY)){
+                if (destination.reg != multiplicand.reg || multiplicand.kind != X86_OPERAND_REGISTER)
+                    status = emit_mov(out_block, input, X86_MOV, destination, multiplicand);
+                if (status == X86_SELECT_OK)
+                    status = emit_binary_reg(out_block, input,
+                        input->op == MIR_ALLOC_ADD ? X86_ADD : X86_SUB,
+                        destination, imm_operand(const_val));
+                return status;
+            }
+        }
         return emit_two_address(function, pool, scratch, instr_index, out_block, input, input->op == MIR_ALLOC_ADD ? X86_ADD : input->op == MIR_ALLOC_SUB ? X86_SUB : X86_IMUL, destination, source1, source2);
     case MIR_ALLOC_MOD:
     case MIR_ALLOC_DIV: {
@@ -1633,10 +1695,18 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
                     int64_t abs_bits;
                     memcpy(&magic_bits, &magic, sizeof(magic_bits));
                     memcpy(&abs_bits, &abs_divisor, sizeof(abs_bits));
+                    /* Dividend proved >= 0 (sign analysis): skip the
+                     * sar/xor/sub absolute value (s stays 0) and the
+                     * sign adjustments below that become no-ops. */
+                    int dvd_nonneg = dividend_nonneg(function, &source1);
                     status = emit_mov(out_block, input, X86_MOV, t_op, source1);
-                    if (status == X86_SELECT_OK)
+                    if (status == X86_SELECT_OK && dvd_nonneg)
+                        status = emit_binary_reg(out_block, input, X86_XOR,
+                            reg_operand((X86Reg)s_scratch, 32, -1, MIR_VALUE_INT),
+                            reg_operand((X86Reg)s_scratch, 32, -1, MIR_VALUE_INT));
+                    if (status == X86_SELECT_OK && !dvd_nonneg)
                         status = emit_mov(out_block, input, X86_MOV, s_op, t_op);
-                    if (status == X86_SELECT_OK){
+                    if (status == X86_SELECT_OK && !dvd_nonneg){
                         X86Instruction shift_insn = make_instruction(X86_SAR, input);
                         shift_insn.operands[0] = s_op;
                         shift_insn.operands[1] = imm_operand(63);
@@ -1644,9 +1714,9 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
                         shift_insn.width_bits = 64;
                         status = emit(out_block, &shift_insn);
                     }
-                    if (status == X86_SELECT_OK)
+                    if (status == X86_SELECT_OK && !dvd_nonneg)
                         status = emit_binary_reg(out_block, input, X86_XOR, t_op, s_op);
-                    if (status == X86_SELECT_OK)
+                    if (status == X86_SELECT_OK && !dvd_nonneg)
                         status = emit_binary_reg(out_block, input, X86_SUB, t_op, s_op);
                     if (status == X86_SELECT_OK)
                         status = emit_mov(out_block, input, X86_MOV, rax_op, t_op);
@@ -1696,18 +1766,18 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
                             status = emit_binary_reg(out_block, input, X86_IMUL, u_op, w_op);
                         if (status == X86_SELECT_OK && magic_correction)
                             status = emit_binary_reg(out_block, input, X86_SUB, t_op, u_op);
-                        if (status == X86_SELECT_OK)
+                        if (status == X86_SELECT_OK && !dvd_nonneg)
                             status = emit_binary_reg(out_block, input, X86_XOR, t_op, s_op);
-                        if (status == X86_SELECT_OK)
+                        if (status == X86_SELECT_OK && !dvd_nonneg)
                             status = emit_binary_reg(out_block, input, X86_SUB, t_op, s_op);
                         if (status == X86_SELECT_OK)
                             status = emit_mov(out_block, input, X86_MOV, destination, t_op);
                     } else if (status == X86_SELECT_OK){
                         if (divisor_const < 0)
                             status = emit_unary(out_block, input, X86_NOT, s_op);
-                        if (status == X86_SELECT_OK)
+                        if (status == X86_SELECT_OK && !(dvd_nonneg && divisor_const >= 0))
                             status = emit_binary_reg(out_block, input, X86_XOR, rdx_op, s_op);
-                        if (status == X86_SELECT_OK)
+                        if (status == X86_SELECT_OK && !(dvd_nonneg && divisor_const >= 0))
                             status = emit_binary_reg(out_block, input, X86_SUB, rdx_op, s_op);
                         if (status == X86_SELECT_OK)
                             status = emit_mov(out_block, input, X86_MOV, destination, rdx_op);
@@ -2030,6 +2100,39 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
         return X86_SELECT_UNSUPPORTED_OPERATION;
     }
 }
+static int const_use_folds_to_imm(const MirAllocatedFunction *function, const MirAllocatedInstruction *use, int const_vreg, int64_t const_val){
+    (void)function;
+    if (use->destination.kind != MIR_OPERAND_REGISTER)
+        return 0;
+    if (use->destination.value_kind == MIR_VALUE_FLOAT)
+        return 0;
+    int as_source1 = use->source1.virtual_register == const_vreg && use->source1.kind == MIR_OPERAND_REGISTER;
+    int as_source2 = use->source2.virtual_register == const_vreg && use->source2.kind == MIR_OPERAND_REGISTER;
+    if (use->op == MIR_ALLOC_ADD || use->op == MIR_ALLOC_SUB){
+        if (const_val < INT32_MIN || const_val > INT32_MAX)
+            return 0;
+        if (as_source2)
+            return use->source1.kind == MIR_OPERAND_REGISTER || use->source1.kind == MIR_OPERAND_SPILL;
+        if (as_source1 && use->op == MIR_ALLOC_ADD)
+            return use->source2.kind == MIR_OPERAND_REGISTER || use->source2.kind == MIR_OPERAND_SPILL;
+        return 0;
+    }
+    if (use->op == MIR_ALLOC_MUL){
+        const MirAllocatedOperand *other = NULL;
+        if (as_source2)
+            other = &use->source1;
+        else if (as_source1)
+            other = &use->source2;
+        else
+            return 0;
+        if (other->kind != MIR_OPERAND_REGISTER)
+            return 0;
+        if (const_val == 0 || const_val == 1 || const_val == 3 || const_val == 5 || const_val == 9 || const_val == -1)
+            return 1;
+        return const_val > 0 && (const_val & (const_val - 1)) == 0;
+    }
+    return 0;
+}
 static X86SelectStatus select_function(const MirAllocatedFunction *function, const MirRegisterPool *pool, X86MachineFunction *out){
     memset(out, 0, sizeof(*out));
     out->id = function->id;
@@ -2129,6 +2232,48 @@ static X86SelectStatus select_function(const MirAllocatedFunction *function, con
             status = X86_SELECT_OUT_OF_MEMORY;
         if (status == X86_SELECT_OK)
             status = compute_mem_folds(function, pool, &function->blocks[b], folds, skip);
+        /* Skip materializing CONST_INTs in this block whose every
+         * use is in this block, folds to an immediate/LEA pattern,
+         * and is not consumed by a mem-folded instruction (folded
+         * addressing still reads the operand registers). */
+        for (size_t i = 0; i < function->blocks[b].instruction_count; i++){
+            const MirAllocatedInstruction *instruction = &function->blocks[b].instructions[i];
+            if (instruction->op != MIR_ALLOC_CONST_INT ||
+                instruction->destination.kind != MIR_OPERAND_REGISTER)
+                continue;
+            int vreg = instruction->destination.virtual_register;
+            if (vreg <= 0)
+                continue;
+            int64_t const_val = 0;
+            if (!allocated_const_int_value(function, vreg, &const_val))
+                continue;
+            int dead_const = 1;
+            int any_use = 0;
+            for (size_t b2 = 0; b2 < function->block_count && dead_const; b2++){
+                const MirAllocatedBlock *block2 = &function->blocks[b2];
+                for (size_t j = 0; j < block2->instruction_count && dead_const; j++){
+                    const MirAllocatedInstruction *use = &block2->instructions[j];
+                    int used = use->source1.virtual_register == vreg || use->source2.virtual_register == vreg;
+                    for (size_t a = 0; a < use->argument_count && !used; a++)
+                        used = use->arguments[a].virtual_register == vreg;
+                    if (!used || use == instruction)
+                        continue;
+                    any_use = 1;
+                    if (b2 != b){
+                        dead_const = 0;
+                        break;
+                    }
+                    if (folds[j].valid || skip[j]){
+                        dead_const = 0;
+                        break;
+                    }
+                    if (!const_use_folds_to_imm(function, use, vreg, const_val))
+                        dead_const = 0;
+                }
+            }
+            if (dead_const && any_use)
+                skip[i] = 1;
+        }
         for (size_t i = 0; i < function->blocks[b].instruction_count && status == X86_SELECT_OK; i++){
             const MirAllocatedInstruction *input = &function->blocks[b].instructions[i];
             int slot_index = -1;

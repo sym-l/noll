@@ -76,6 +76,7 @@ typedef struct {
     MirAllocatedOperand source1;
     MirAllocatedOperand source2;
     int64_t int_value;
+    int known_nonneg;
     double float_value;
     int slot_id;
     int label_id;

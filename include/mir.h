@@ -79,6 +79,9 @@ typedef struct {
     int source1;
     int source2;
     int64_t int_value;
+    /* Set by mir_analyze_nonneg when this definition's value is
+     * proved >= 0 (interval analysis, wrapping-aware). */
+    int known_nonneg;
     double float_value;
     int slot_id;
     int label_id;

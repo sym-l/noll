@@ -1576,3 +1576,482 @@ MirSsaStatus mir_ssa_eliminate_phis(MirModule *module){
     }
     return MIR_SSA_OK;
 }
+
+/* ---- Non-negativity (sign) interval analysis (Round 10) ----
+ * Computes an interval [lo,hi] per vreg by ascending fixpoint
+ * with widening, then marks each defining instruction whose
+ * destination interval is proved >= 0. Consumers (signed magic
+ * division) may then skip absolute-value/sign corrections.
+ * Wrapping arithmetic is modeled exactly: results that would
+ * overflow widen to the full range instead of wrapping. */
+typedef struct {
+    int64_t lo;
+    int64_t hi;
+    int init;
+} SignRange;
+static SignRange sr_top(void){
+    SignRange r;
+    r.lo = INT64_MIN;
+    r.hi = INT64_MAX;
+    r.init = 1;
+    return r;
+}
+static SignRange sr_const(int64_t v){
+    SignRange r;
+    r.lo = v;
+    r.hi = v;
+    r.init = 1;
+    return r;
+}
+static SignRange sr_uninit(void){
+    SignRange r;
+    r.lo = 0;
+    r.hi = 0;
+    r.init = 0;
+    return r;
+}
+static int sr_single(const SignRange *r, int64_t *out){
+    if (r->init && r->lo == r->hi){
+        *out = r->lo;
+        return 1;
+    }
+    return 0;
+}
+static int64_t sr_add_checked(int64_t a, int64_t b, int *overflow){
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)){
+        *overflow = 1;
+        return 0;
+    }
+    *overflow = 0;
+    return a + b;
+}
+static int64_t sr_mul_checked(int64_t a, int64_t b, int *overflow){
+    *overflow = 0;
+    if (a == 0 || b == 0)
+        return 0;
+    if (a == -1 && b == INT64_MIN){
+        *overflow = 1;
+        return 0;
+    }
+    if (b == -1 && a == INT64_MIN){
+        *overflow = 1;
+        return 0;
+    }
+    if (a > 0){
+        if (b > 0){
+            if (a > INT64_MAX / b)
+                *overflow = 1;
+        } else if (b < INT64_MIN / a){
+            *overflow = 1;
+        }
+    } else {
+        if (b > 0){
+            if (a < INT64_MIN / b)
+                *overflow = 1;
+        } else if (a < INT64_MAX / b){
+            *overflow = 1;
+        }
+    }
+    return *overflow ? 0 : a * b;
+}
+static int cmp_ints_sign(const void *a, const void *b){
+    int left = *(const int *)a;
+    int right = *(const int *)b;
+    return (left > right) - (left < right);
+}
+typedef struct {
+    const int *ids;
+    size_t count;
+    SignRange *ranges;
+} SignDomain;
+static int sign_column(const SignDomain *domain, int vreg){
+    size_t low = 0;
+    size_t high = domain->count;
+    while (low < high){
+        size_t mid = low + (high - low) / 2;
+        if (domain->ids[mid] == vreg)
+            return (int)mid;
+        if (domain->ids[mid] < vreg)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return -1;
+}
+static SignRange sign_range_of(const SignDomain *domain, int vreg){
+    int column = sign_column(domain, vreg);
+    if (column < 0)
+        return sr_top();
+    return domain->ranges[column];
+}
+static SignRange sign_transfer(const SignDomain *domain, const MirInstruction *instruction){
+    SignRange a = sign_range_of(domain, instruction->source1);
+    SignRange b = sign_range_of(domain, instruction->source2);
+    int64_t av = 0;
+    int64_t bv = 0;
+    int a_single = sr_single(&a, &av);
+    int b_single = sr_single(&b, &bv);
+    switch (instruction->op){
+    case MIR_CONST_INT:
+        return sr_const(instruction->int_value);
+    case MIR_CONST_FLOAT:
+        return sr_top();
+    case MIR_MOV:
+        return a;
+    case MIR_PHI: {
+        SignRange result = sr_uninit();
+        int have = 0;
+        for (size_t i = 0; i < instruction->argument_count; i++){
+            SignRange arg = sign_range_of(domain, instruction->arguments[i]);
+            if (!arg.init)
+                continue;
+            if (!have){
+                result = arg;
+                have = 1;
+            } else {
+                if (arg.lo < result.lo)
+                    result.lo = arg.lo;
+                if (arg.hi > result.hi)
+                    result.hi = arg.hi;
+            }
+        }
+        return have ? result : sr_uninit();
+    }
+    case MIR_ADD: {
+        if (!a.init || !b.init)
+            return sr_uninit();
+        int of_lo = 0;
+        int of_hi = 0;
+        SignRange r;
+        int64_t lo = sr_add_checked(a.lo, b.lo, &of_lo);
+        int64_t hi = sr_add_checked(a.hi, b.hi, &of_hi);
+        r.lo = of_lo ? INT64_MIN : lo;
+        r.hi = of_hi ? INT64_MAX : hi;
+        r.init = 1;
+        return r;
+    }
+    case MIR_SUB: {
+        if (!a.init || !b.init)
+            return sr_uninit();
+        int of_lo = 0;
+        int of_hi = 0;
+        SignRange r;
+        /* Negating INT64_MIN is UB; handle extremes directly. */
+        if (b.hi == INT64_MIN)
+            of_lo = 1;
+        int64_t lo = sr_add_checked(a.lo, b.hi == INT64_MIN ? 0 : -b.hi, &of_lo);
+        if (b.lo == INT64_MIN)
+            of_hi = 1;
+        int64_t hi = sr_add_checked(a.hi, b.lo == INT64_MIN ? 0 : -b.lo, &of_hi);
+        r.lo = of_lo ? INT64_MIN : lo;
+        r.hi = of_hi ? INT64_MAX : hi;
+        r.init = 1;
+        return r;
+    }
+    case MIR_MUL: {
+        if ((a_single && av == 0) || (b_single && bv == 0))
+            return sr_const(0);
+        if (!a.init || !b.init)
+            return sr_uninit();
+        int64_t corners[4];
+        int64_t vals[4] = {a.lo, a.hi, a.lo, a.hi};
+        int64_t vals2[4] = {b.lo, b.lo, b.hi, b.hi};
+        int any_overflow = 0;
+        for (int i = 0; i < 4; i++){
+            int of = 0;
+            corners[i] = sr_mul_checked(vals[i], vals2[i], &of);
+            if (of)
+                any_overflow = 1;
+        }
+        if (any_overflow)
+            return sr_top();
+        SignRange r;
+        r.lo = corners[0];
+        r.hi = corners[0];
+        for (int i = 1; i < 4; i++){
+            if (corners[i] < r.lo)
+                r.lo = corners[i];
+            if (corners[i] > r.hi)
+                r.hi = corners[i];
+        }
+        r.init = 1;
+        return r;
+    }
+    case MIR_DIV: {
+        if (!a.init || !b.init)
+            return sr_uninit();
+        if (b.lo <= 0 && b.hi >= 0)
+            return sr_top();
+        SignRange r;
+        r.lo = INT64_MAX;
+        r.hi = INT64_MIN;
+        int64_t vals[4] = {a.lo, a.hi, a.lo, a.hi};
+        int64_t vals2[4] = {b.lo, b.lo, b.hi, b.hi};
+        for (int i = 0; i < 4; i++){
+            if (vals[i] == INT64_MIN && vals2[i] == -1)
+                return sr_top();
+            int64_t q = vals[i] / vals2[i];
+            if (q < r.lo)
+                r.lo = q;
+            if (q > r.hi)
+                r.hi = q;
+        }
+        r.init = 1;
+        return r;
+    }
+    case MIR_MOD: {
+        if (!a.init || !b.init)
+            return sr_uninit();
+        uint64_t dmax = 0;
+        if (b.lo >= 0){
+            dmax = (uint64_t)b.hi;
+        } else if (b.hi <= 0){
+            if (b.lo == INT64_MIN)
+                return sr_top();
+            dmax = (uint64_t)(-b.lo);
+        }
+        if (!dmax)
+            return sr_top();
+        SignRange r;
+        r.init = 1;
+        if (a.lo >= 0){
+            r.lo = 0;
+            r.hi = dmax - 1 > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)(dmax - 1);
+        } else if (a.hi <= 0){
+            r.lo = dmax - 1 > (uint64_t)INT64_MAX ? INT64_MIN : -(int64_t)(dmax - 1);
+            r.hi = 0;
+        } else {
+            r.lo = dmax - 1 > (uint64_t)INT64_MAX ? INT64_MIN : -(int64_t)(dmax - 1);
+            r.hi = dmax - 1 > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)(dmax - 1);
+        }
+        return r;
+    }
+    case MIR_CMP:
+    case MIR_BTOI:
+    case MIR_ITOB:
+        { SignRange r = {0, 1, 1}; return r; }
+    case MIR_AND: {
+        if ((a_single && av == 0) || (b_single && bv == 0))
+            return sr_const(0);
+        if (a_single && av > 0){
+            SignRange r = {0, av, 1};
+            return r;
+        }
+        if (b_single && bv > 0){
+            SignRange r = {0, bv, 1};
+            return r;
+        }
+        if (a.init && b.init && a.lo >= 0 && b.lo >= 0){
+            SignRange r = {0, a.hi < b.hi ? a.hi : b.hi, 1};
+            return r;
+        }
+        return sr_top();
+    }
+    case MIR_OR: {
+        if (a.init && b.init && a.lo >= 0 && b.lo >= 0){
+            SignRange r;
+            int of = 0;
+            int64_t hi = sr_add_checked(a.hi, b.hi, &of);
+            r.lo = 0;
+            r.hi = of ? INT64_MAX : hi;
+            r.init = 1;
+            return r;
+        }
+        return sr_top();
+    }
+    case MIR_NEG: {
+        if (!a.init)
+            return sr_uninit();
+        if (a_single)
+            return av == INT64_MIN ? sr_top() : sr_const(-av);
+        SignRange r;
+        r.lo = a.hi == INT64_MIN ? INT64_MIN : -a.hi;
+        r.hi = a.lo == INT64_MIN ? INT64_MAX : -a.lo;
+        r.init = 1;
+        return r;
+    }
+    case MIR_NOT:
+        { SignRange r = {0, 1, 1}; return r; }
+    case MIR_TRUNC32: {
+        if (a_single)
+            return sr_const((int64_t)(int32_t)av);
+        if (!a.init)
+            return sr_uninit();
+        SignRange r;
+        if (a.lo >= INT32_MIN && a.hi <= INT32_MAX)
+            return a;
+        r.lo = INT32_MIN;
+        r.hi = INT32_MAX;
+        r.init = 1;
+        return r;
+    }
+    case MIR_TRUNC: {
+        int width = (int)(instruction->int_value & 0xFF);
+        int is_unsigned = (int)((instruction->int_value >> 8) & 1);
+        if (a_single){
+            uint64_t mask = width >= 64 ? ~0ULL : ((1ULL << width) - 1ULL);
+            uint64_t bits = (uint64_t)av & mask;
+            int64_t v;
+            if (is_unsigned)
+                v = width >= 64 ? av : (int64_t)bits;
+            else if (width >= 64)
+                v = av;
+            else if (bits & (1ULL << (width - 1)))
+                v = (int64_t)(bits | ~mask);
+            else
+                v = (int64_t)bits;
+            return sr_const(v);
+        }
+        if (!a.init)
+            return sr_uninit();
+        if (is_unsigned){
+            SignRange r;
+            r.lo = 0;
+            r.hi = width >= 64 ? INT64_MAX : (int64_t)((1ULL << width) - 1ULL);
+            if (a.lo >= 0 && a.hi <= r.hi)
+                return a;
+            r.init = 1;
+            return r;
+        }
+        if (width < 64){
+            int64_t lo_bound = -(int64_t)(1ULL << (width - 1));
+            int64_t hi_bound = (int64_t)((1ULL << (width - 1)) - 1ULL);
+            if (a.lo >= lo_bound && a.hi <= hi_bound)
+                return a;
+            SignRange r = {lo_bound, hi_bound, 1};
+            return r;
+        }
+        return sr_top();
+    }
+    case MIR_ADDR:
+    case MIR_FUNC_ADDR:
+    case MIR_STR_ADDR: {
+        SignRange r = {0, INT64_MAX, 1};
+        return r;
+    }
+    default:
+        return sr_top();
+    }
+}
+static void sign_push_id(int **ids, size_t *count, size_t *capacity, int id){
+    if (id < 0)
+        return;
+    if (*count == *capacity){
+        size_t next = *capacity ? *capacity * 2 : 64;
+        int *grown = realloc(*ids, next * sizeof(*grown));
+        if (!grown)
+            return;
+        *ids = grown;
+        *capacity = next;
+    }
+    (*ids)[(*count)++] = id;
+}
+void mir_analyze_nonneg(MirModule *module){
+    if (!module)
+        return;
+    for (size_t f = 0; f < module->function_count; f++){
+        MirFunction *function = &module->functions[f];
+        for (size_t b = 0; b < function->block_count; b++)
+            for (size_t i = 0; i < function->blocks[b].instruction_count; i++)
+                function->blocks[b].instructions[i].known_nonneg = 0;
+        int *ids = NULL;
+        size_t id_count = 0;
+        size_t id_capacity = 0;
+        for (size_t p = 0; p < function->parameter_count; p++)
+            sign_push_id(&ids, &id_count, &id_capacity, function->parameters[p].vreg);
+        for (size_t b = 0; b < function->block_count; b++){
+            const MirBasicBlock *block = &function->blocks[b];
+            for (size_t i = 0; i < block->instruction_count; i++){
+                const MirInstruction *instruction = &block->instructions[i];
+                sign_push_id(&ids, &id_count, &id_capacity, instruction->destination);
+                sign_push_id(&ids, &id_count, &id_capacity, instruction->source1);
+                sign_push_id(&ids, &id_count, &id_capacity, instruction->source2);
+                for (size_t a = 0; a < instruction->argument_count; a++)
+                    sign_push_id(&ids, &id_count, &id_capacity, instruction->arguments[a]);
+            }
+        }
+        if (!id_count){
+            free(ids);
+            continue;
+        }
+        qsort(ids, id_count, sizeof(*ids), cmp_ints_sign);
+        size_t unique = 0;
+        for (size_t i = 0; i < id_count; i++)
+            if (i == 0 || ids[i] != ids[i - 1])
+                ids[unique++] = ids[i];
+        id_count = unique;
+        SignRange *ranges = calloc(id_count, sizeof(*ranges));
+        if (!ranges){
+            free(ids);
+            continue;
+        }
+        SignDomain domain;
+        domain.ids = ids;
+        domain.count = id_count;
+        domain.ranges = ranges;
+        for (size_t p = 0; p < function->parameter_count; p++){
+            int column = sign_column(&domain, function->parameters[p].vreg);
+            if (column >= 0)
+                ranges[column] = sr_top();
+        }
+        int converged = 0;
+        for (int round = 0; round < 200; round++){
+            int changed = 0;
+            for (size_t b = 0; b < function->block_count; b++){
+                MirBasicBlock *block = &function->blocks[b];
+                for (size_t i = 0; i < block->instruction_count; i++){
+                    MirInstruction *instruction = &block->instructions[i];
+                    if (instruction->destination < 0)
+                        continue;
+                    int column = sign_column(&domain, instruction->destination);
+                    if (column < 0)
+                        continue;
+                    SignRange nr = sign_transfer(&domain, instruction);
+                    if (!nr.init)
+                        continue;
+                    SignRange *cur = &ranges[column];
+                    if (!cur->init){
+                        *cur = nr;
+                        changed = 1;
+                        continue;
+                    }
+                    int64_t nlo = nr.lo < cur->lo ? nr.lo : cur->lo;
+                    int64_t nhi = nr.hi > cur->hi ? nr.hi : cur->hi;
+                    if (round >= 8){
+                        if (nlo < cur->lo)
+                            nlo = INT64_MIN;
+                        if (nhi > cur->hi)
+                            nhi = INT64_MAX;
+                    }
+                    if (nlo != cur->lo || nhi != cur->hi){
+                        cur->lo = nlo;
+                        cur->hi = nhi;
+                        changed = 1;
+                    }
+                }
+            }
+            if (!changed){
+                converged = 1;
+                break;
+            }
+        }
+        if (!converged){
+            for (size_t i = 0; i < id_count; i++)
+                ranges[i] = sr_top();
+        }
+        for (size_t b = 0; b < function->block_count; b++){
+            MirBasicBlock *block = &function->blocks[b];
+            for (size_t i = 0; i < block->instruction_count; i++){
+                MirInstruction *instruction = &block->instructions[i];
+                if (instruction->destination < 0 || instruction->kind == MIR_VALUE_FLOAT)
+                    continue;
+                int column = sign_column(&domain, instruction->destination);
+                if (column >= 0 && ranges[column].init && ranges[column].lo >= 0)
+                    instruction->known_nonneg = 1;
+            }
+        }
+        free(ranges);
+        free(ids);
+    }
+}
+

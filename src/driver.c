@@ -503,6 +503,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             goto done;
         }
     }
+    mir_analyze_nonneg(mir);
     {
         size_t count = 0;
         for (int i = 0; i < 10; i++){

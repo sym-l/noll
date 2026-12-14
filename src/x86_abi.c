@@ -480,6 +480,27 @@ static int lexical_chain(const X86MachineModule *module, const X86MachineFunctio
     }
     return current ? (int)count : -1;
 }
+/* A function's static-link slot is read only by capture walks in
+ * itself or in lexical descendants that capture. When neither
+ * applies, neither the call-site chain reload nor the entry store
+ * is needed (top-level functions like fib/down pay both per call
+ * for nothing). */
+static int function_needs_static_link(const X86MachineModule *module, const X86MachineFunction *function){
+    if (function->capture_count)
+        return 1;
+    for (size_t i = 0; i < module->function_count; i++){
+        const X86MachineFunction *candidate = &module->functions[i];
+        if (candidate->id == function->id || !candidate->capture_count)
+            continue;
+        const X86MachineFunction *current = candidate;
+        while (current && current->lexical_parent_id >= 0){
+            if (current->lexical_parent_id == function->id)
+                return 1;
+            current = find_machine_function(module, current->lexical_parent_id);
+        }
+    }
+    return 0;
+}
 static int is_preserved_reg(X86Reg reg, const X86Reg *preserved, size_t preserved_count){
     for (size_t i = 0; i < preserved_count; i++){
         if (preserved[i] == reg)
@@ -524,6 +545,77 @@ static X86Operand reg_base_mem_op(X86Reg base, int64_t displacement, int width, 
     return operand;
 }
 static size_t agg_round8(size_t v){ return (v + 7) & ~(size_t)7; }
+/* Parallel register moves for integer register arguments:
+ * replaces the push-all/pop-to-targets sequence (2 stack ops per
+ * argument) with direct movs, resolving register cycles through
+ * a scratch register that is neither a source nor a target.
+ * Sources may also be memory/immediate operands (emitted after
+ * the register moves; they cannot participate in cycles).
+ * Caller guarantees no middle stores are pending (see
+ * build_call_setup), so call-time rsp layout is unchanged. */
+typedef struct {
+    X86Reg target;
+    X86Operand source;
+    MirValueKind kind;
+    int pending;
+} ParallelMove;
+static X86AbiStatus emit_parallel_int_moves(InstrList *setup, const X86Instruction *call, ParallelMove *moves, size_t count, X86Reg scratch){
+    X86AbiStatus status = X86_ABI_OK;
+    for (size_t i = 0; i < count; i++)
+        moves[i].pending = 1;
+    size_t remaining = count;
+    while (remaining && status == X86_ABI_OK){
+        int progress = 0;
+        for (size_t i = 0; i < count; i++){
+            if (!moves[i].pending)
+                continue;
+            int blocked = 0;
+            if (moves[i].source.kind == X86_OPERAND_REGISTER){
+                for (size_t j = 0; j < count; j++){
+                    if (j != i && moves[j].pending && moves[j].source.kind == X86_OPERAND_REGISTER &&
+                        moves[j].source.reg == moves[i].target){
+                        blocked = 1;
+                        break;
+                    }
+                }
+            }
+            if (blocked)
+                continue;
+            if (moves[i].source.kind == X86_OPERAND_REGISTER && moves[i].source.reg == moves[i].target){
+                moves[i].pending = 0;
+                remaining--;
+                progress = 1;
+                continue;
+            }
+            status = emit_mov2(setup, call, reg_op(moves[i].target, 64, -1, moves[i].kind), moves[i].source);
+            moves[i].pending = 0;
+            remaining--;
+            progress = 1;
+        }
+        if (!progress && remaining){
+            /* Cycle: park one source in the scratch register. */
+            for (size_t i = 0; i < count; i++){
+                if (moves[i].pending && moves[i].source.kind == X86_OPERAND_REGISTER){
+                    status = emit_mov2(setup, call, reg_op(scratch, 64, -1, moves[i].kind), moves[i].source);
+                    moves[i].source = reg_op(scratch, 64, -1, moves[i].kind);
+                    break;
+                }
+            }
+        }
+    }
+    while (remaining){
+        /* Unreachable if a scratch was supplied; guard anyway. */
+        size_t i = 0;
+        while (i < count && !moves[i].pending)
+            i++;
+        if (i == count)
+            break;
+        status = emit_mov2(setup, call, reg_op(moves[i].target, 64, -1, moves[i].kind), moves[i].source);
+        moves[i].pending = 0;
+        remaining--;
+    }
+    return status;
+}
 static X86AbiStatus build_call_setup_agg(const X86MachineFunction *caller, const X86Instruction *call, const X86Reg *preserved, size_t preserved_count, InstrList *setup, InstrList *teardown){
     (void)caller;
     size_t count = call->argument_count;
@@ -807,6 +899,30 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
      * stored (their saved copies are below rsp by then). */
     int direct_float = float_stage_count == 1;
     size_t float_stage_bytes = direct_float ? 0 : float_stage_count * 8;
+    int middle_stores = stack_bytes != 0 || xmm_count != 0 ||
+        (!direct_float && float_stage_count != 0);
+    /* Parallel-mov argument staging (see emit_parallel_int_moves):
+     * only fixed up when there are no middle stores, so the
+     * combined/intpush layout math below stays valid. A scratch
+     * register outside all sources/targets breaks move cycles. */
+    int indirect_parked = (call->function_id == -3 || call->function_id == -4) && call->operand_count > 1;
+    X86Reg move_scratch = (X86Reg)-1;
+    if (!middle_stores && int_reg_count){
+        static const X86Reg scratch_candidates[] = {X86_R11, X86_RAX, X86_R10};
+        for (size_t c = 0; c < sizeof(scratch_candidates) / sizeof(scratch_candidates[0]) && move_scratch < 0; c++){
+            X86Reg cand = scratch_candidates[c];
+            int conflict = indirect_parked && cand == X86_R11;
+            for (size_t i = 0; i < count && !conflict; i++){
+                if (classes[i].is_stack || kinds[i] == MIR_VALUE_FLOAT)
+                    continue;
+                if (classes[i].reg == cand || call->arguments[i].reg == cand)
+                    conflict = 1;
+            }
+            if (!conflict)
+                move_scratch = cand;
+        }
+    }
+    int use_parallel_moves = !middle_stores && int_reg_count > 0 && move_scratch >= 0;
     /* The reserved area below rsp at call time must also cover the
      * pushes of register-classified integer arguments: those pushes
      * are popped again before the call, so stores made while they
@@ -814,17 +930,23 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
      * registers, staged float arguments) sit intpush_bytes lower
      * than their final offsets and are written at final+intpush.
      * Padding keeps the call-time rsp 16-byte aligned. */
-    size_t intpush_bytes = int_reg_count * 8;
+    /* With parallel movs no int argument is ever pushed, so the
+     * intpush area vanishes from the call-time layout entirely
+     * (padding recomputes alignment without it). */
+    size_t intpush_bytes = use_parallel_moves ? 0 : int_reg_count * 8;
     size_t total = gp_bytes + xmm_bytes + float_stage_bytes + stack_bytes + intpush_bytes;
     size_t padding = (16 - (total % 16)) % 16;
     size_t alloc = stack_bytes + padding;
     size_t combined = xmm_bytes + float_stage_bytes + alloc + intpush_bytes;
     X86AbiStatus status = X86_ABI_OK;
+
     for (size_t i = 0; i < gp_count && status == X86_ABI_OK; i++)
         status = emit_push(setup, call, reg_op(gp_preserved[i], 64, -1, MIR_VALUE_INT));
-    for (size_t i = 0; i < count && status == X86_ABI_OK; i++){
-        if (!classes[i].is_stack && kinds[i] != MIR_VALUE_FLOAT)
-            status = emit_push(setup, call, call->arguments[i]);
+    if (!use_parallel_moves){
+        for (size_t i = 0; i < count && status == X86_ABI_OK; i++){
+            if (!classes[i].is_stack && kinds[i] != MIR_VALUE_FLOAT)
+                status = emit_push(setup, call, call->arguments[i]);
+        }
     }
     if (status == X86_ABI_OK && (call->function_id == -3 || call->function_id == -4) && call->operand_count > 1){
         /* Park the function pointer in R11 where the argument
@@ -845,8 +967,7 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
      * alignment and the teardown layout are unchanged. With no
      * register-classified int arguments the second SUB would not
      * be emitted either, so the first SUB (alignment) is kept. */
-    int middle_stores = stack_bytes != 0 || xmm_count != 0 ||
-        (!direct_float && float_stage_count != 0);
+    /* (middle_stores computed above, before the pushes) */
     if (status == X86_ABI_OK && combined && (middle_stores || int_reg_count == 0))
         status = emit_rsp_imm(setup, call, X86_SUB, (int64_t)combined);
     for (size_t i = 0; i < count && status == X86_ABI_OK; i++){
@@ -875,11 +996,31 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
      * moves and the add/sub pair around them is skipped. */
     if (status == X86_ABI_OK && combined && int_reg_count && middle_stores)
         status = emit_rsp_imm(setup, call, X86_ADD, (int64_t)combined);
-    for (size_t rev = count; rev > 0 && status == X86_ABI_OK; rev--){
-        size_t i = rev - 1;
-        if (!classes[i].is_stack && kinds[i] != MIR_VALUE_FLOAT){
-            int width = 64;
-            status = emit_pop(setup, call, reg_op(classes[i].reg, width, -1, kinds[i]));
+    if (status == X86_ABI_OK && use_parallel_moves){
+        ParallelMove *moves = malloc((count ? count : 1) * sizeof(*moves));
+        if (!moves){
+            status = X86_ABI_OUT_OF_MEMORY;
+        } else {
+            size_t move_count = 0;
+            for (size_t i = 0; i < count; i++){
+                if (!classes[i].is_stack && kinds[i] != MIR_VALUE_FLOAT){
+                    moves[move_count].target = classes[i].reg;
+                    moves[move_count].source = call->arguments[i];
+                    moves[move_count].kind = kinds[i];
+                    moves[move_count].pending = 0;
+                    move_count++;
+                }
+            }
+            status = emit_parallel_int_moves(setup, call, moves, move_count, move_scratch);
+            free(moves);
+        }
+    } else {
+        for (size_t rev = count; rev > 0 && status == X86_ABI_OK; rev--){
+            size_t i = rev - 1;
+            if (!classes[i].is_stack && kinds[i] != MIR_VALUE_FLOAT){
+                int width = 64;
+                status = emit_pop(setup, call, reg_op(classes[i].reg, width, -1, kinds[i]));
+            }
         }
     }
     if (status == X86_ABI_OK && combined && int_reg_count)
@@ -901,7 +1042,8 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
                 status = emit_mov2(setup, call, reg_op(classes[i].reg, 128, call->arguments[i].virtual_register, MIR_VALUE_FLOAT), call->arguments[i]);
         }
     }
-    if (status == X86_ABI_OK && callee && callee->lexical_parent_id >= 0){
+    if (status == X86_ABI_OK && callee && callee->lexical_parent_id >= 0 &&
+        function_needs_static_link(module, callee)){
         const X86MachineFunction **chain = malloc((module->function_count ? module->function_count : 1) * sizeof(*chain));
         if (!chain)
             status = X86_ABI_OUT_OF_MEMORY;
@@ -985,9 +1127,9 @@ static X86AbiStatus build_call_setup(const X86MachineModule *module, const X86Ma
     free(kinds);
     return status;
 }
-static X86AbiStatus build_entry_moves(const X86MachineFunction *function, InstrList *out){
+static X86AbiStatus build_entry_moves(const X86MachineModule *module, const X86MachineFunction *function, InstrList *out){
     size_t count = function->parameter_count;
-    {
+    if (function_needs_static_link(module, function)){
         X86AbiStatus store_status = emit_mov2(out, NULL, rbp_mem_op(function->frame->static_link_offset, 64, -1, MIR_VALUE_INT), reg_op(X86_R10, 64, -1, MIR_VALUE_INT));
         if (store_status != X86_ABI_OK)
             return store_status;
@@ -1397,7 +1539,7 @@ X86AbiStatus x86_abi_apply(X86MachineModule *module){
         call_preserved_free(&call_preserved);
         InstrList entry_moves;
         memset(&entry_moves, 0, sizeof(entry_moves));
-        X86AbiStatus status = build_entry_moves(function, &entry_moves);
+        X86AbiStatus status = build_entry_moves(module, function, &entry_moves);
         if (status == X86_ABI_OK && entry_moves.count && function->block_count){
             X86BasicBlock *block = &function->blocks[0];
             size_t prologue = 2 + function->frame->saved_count + (function->frame->local_size > 0 ? 1 : 0);
@@ -1458,7 +1600,7 @@ X86AbiStatus x86_abi_validate(const X86MachineModule *module){
             }
         InstrList entry_moves;
         memset(&entry_moves, 0, sizeof(entry_moves));
-        X86AbiStatus status = build_entry_moves(function, &entry_moves);
+        X86AbiStatus status = build_entry_moves(module, function, &entry_moves);
         if (status != X86_ABI_OK){
             list_free(&entry_moves);
             call_preserved_free(&call_preserved);
