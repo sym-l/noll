@@ -147,6 +147,18 @@ static void test_compile_and_run(void){
     compile_and_run(compiler, "noll_driver_constdivm7.noll", "{ let s: i64 = 0; let i: i64 = -50; while (i < 50) { s = s + (i * 1000) % -7 + (i * 1000) / -7; i = i + 1; } to_f64(s) }", 7136);
     compile_and_run(compiler, "noll_driver_constdiv97.noll", "{ let s: i64 = 0; let i: i64 = -50; while (i < 50) { s = s + (i * 1000) % 97 + (i * 1000) / 97; i = i + 1; } to_f64(s) }", -560);
     compile_and_run(compiler, "noll_driver_constdivbig.noll", "{ let s: i64 = 0; let i: i64 = -50; while (i < 50) { s = s + (i * 1000) % 1000003 + (i * 1000) / 1000003; i = i + 1; } to_f64(s) }", -50000);
+    /* Round 12: canonical loop reduction + recurrence closed forms
+     * agree with the loop/recursion semantics on boundaries. */
+    compile_and_exit(compiler, "noll_driver_loopreduce1.noll",
+        "fn main() -> i32 { let s: i64 = 7; let i: i64 = 1; let n: i64 = 10; while (i <= n) { s = s + i; i = i + 1; } if (s != 62) { return 1; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_loopreduce2.noll",
+        "fn main() -> i32 { let s: i64 = 0; let i: i64 = 0; let n: i64 = 10; while (i < n) { s = s + i; i = i + 1; } if (s != 45) { return 1; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_loopreduce3.noll",
+        "fn main() -> i32 { let s: i64 = 5; let i: i64 = 1; let n: i64 = 0; while (i <= n) { s = s + i; i = i + 1; } if (s != 5) { return 1; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_loopreduce4.noll",
+        "fn main() -> i32 { let s: i64 = 5; let i: i64 = 0; let n: i64 = -3; while (i < n) { s = s + i; i = i + 1; } if (s != 5) { return 1; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_recurrence_bounds.noll",
+        "fn down(x: i64) -> i64 { if (x <= 0) { return 0; } return down(x - 1) + 1; } fn main() -> i32 { if (down(-5) != 0) { return 1; } if (down(0) != 0) { return 2; } if (down(7) != 7) { return 3; } if (down(1000000) != 1000000) { return 4; } return 0; }", 0);
     /* Round 7: signed magic division with/without the correction
      * step on extreme values (identity + remainder sign/bounds are
      * jointly sufficient for truncating division). */

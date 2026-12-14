@@ -10,6 +10,460 @@
 #include <string.h>
 #include "ir_lower.h"
 #include "eval.h"
+#include "parser.h"
+#include "tokenizer.h"
+
+
+static int expr_is_int_const_bits(const Expr *expr, int64_t bits);
+/* ---- Canonical induction-loop reduction (Round 12) ----
+ * Recognizes, inside a block:
+ *   let i: i64 = I0;  (I0 a literal 0 or 1)
+ *   ... let s: i64 = <anything>; ... (declared before the loop)
+ *   while (i < B) { s = s + i; i = i + 1; }      (or i <= B, I0==1)
+ * where B is an i64 symbol distinct from i and s, i is referenced
+ * nowhere else in the enclosing function (so its final value is
+ * unobservable), and neither i nor s is address-taken.
+ * The loop is replaced by a closed form evaluated with wrapping
+ * i64 arithmetic. Exactness: the loop sum modulo 2^64 equals the
+ * mathematical sum modulo 2^64; the triangular term is factored
+ * so the even factor is halved before multiplying (no spurious
+ * overflow), trips is only computed under a bound >= I0 guard
+ * (so trips never wraps), and (trips+1) is only formed where
+ * trips <= INT64_MAX-1 is guaranteed by the guard and I0 <= 1. */
+typedef struct {
+    const char *name;
+    NollTypeRef type;
+    int has_const;
+    int64_t const_val;
+} LoopBinding;
+typedef struct {
+    LoopBinding *items;
+    size_t count;
+    size_t capacity;
+    const Stmt *function_root;
+    int oom;
+} LoopWalk;
+static void loop_walk_push(LoopWalk *walk, const char *name, NollTypeRef type, int has_const, int64_t const_val){
+    if (walk->count == walk->capacity){
+        size_t next = walk->capacity ? walk->capacity * 2 : 32;
+        LoopBinding *grown = realloc(walk->items, next * sizeof(*grown));
+        if (!grown){
+            walk->oom = 1;
+            return;
+        }
+        walk->items = grown;
+        walk->capacity = next;
+    }
+    walk->items[walk->count].name = name;
+    walk->items[walk->count].type = type;
+    walk->items[walk->count].has_const = has_const;
+    walk->items[walk->count].const_val = const_val;
+    walk->count++;
+}
+static const LoopBinding *loop_walk_find(const LoopWalk *walk, const char *name){
+    for (size_t i = walk->count; i > 0; i--)
+        if (strcmp(walk->items[i - 1].name, name) == 0)
+            return &walk->items[i - 1];
+    return NULL;
+}
+static void expr_count_symbol_refs(const Expr *expr, const char *name, size_t *count, int *address_taken){
+    if (!expr)
+        return;
+    switch (expr->kind){
+    case EXPR_SYMBOL:
+        if (strcmp(expr->as.symbol.name, name) == 0)
+            (*count)++;
+        break;
+    case EXPR_INDEX:
+        expr_count_symbol_refs(expr->as.index.base, name, count, address_taken);
+        expr_count_symbol_refs(expr->as.index.index, name, count, address_taken);
+        break;
+    case EXPR_FIELD:
+        expr_count_symbol_refs(expr->as.field.base, name, count, address_taken);
+        break;
+    case EXPR_STRUCT_INIT:
+        for (size_t i = 0; i < expr->as.struct_init.field_count; i++)
+            expr_count_symbol_refs(expr->as.struct_init.values[i], name, count, address_taken);
+        break;
+    case EXPR_ARRAY_INIT:
+        for (size_t i = 0; i < expr->as.array_init.element_count; i++)
+            expr_count_symbol_refs(expr->as.array_init.elements[i], name, count, address_taken);
+        break;
+    case EXPR_VARIANT_CTOR:
+        for (size_t i = 0; i < expr->as.variant_ctor.argument_count; i++)
+            expr_count_symbol_refs(expr->as.variant_ctor.arguments[i], name, count, address_taken);
+        break;
+    case EXPR_MATCH:
+        expr_count_symbol_refs(expr->as.match.scrutinee, name, count, address_taken);
+        for (size_t i = 0; i < expr->as.match.arm_count; i++)
+            expr_count_symbol_refs(expr->as.match.arms[i].result, name, count, address_taken);
+        break;
+    case EXPR_TRY:
+        expr_count_symbol_refs(expr->as.try_expr.operand, name, count, address_taken);
+        break;
+    case EXPR_UNARY:
+        if (expr->as.unary.op == UNARY_ADDR && expr->as.unary.operand &&
+            expr->as.unary.operand->kind == EXPR_SYMBOL &&
+            strcmp(expr->as.unary.operand->as.symbol.name, name) == 0)
+            *address_taken = 1;
+        expr_count_symbol_refs(expr->as.unary.operand, name, count, address_taken);
+        break;
+    case EXPR_BINARY:
+        expr_count_symbol_refs(expr->as.binary.left, name, count, address_taken);
+        expr_count_symbol_refs(expr->as.binary.right, name, count, address_taken);
+        break;
+    case EXPR_CALL:
+        for (size_t i = 0; i < expr->as.call.argument_count; i++)
+            expr_count_symbol_refs(expr->as.call.arguments[i], name, count, address_taken);
+        break;
+    default:
+        break;
+    }
+}
+static void stmt_count_symbol_refs(const Stmt *stmt, const char *name, size_t *count, int *address_taken);
+static void stmt_count_symbol_refs_block(const Stmt *stmt, const char *name, size_t *count, int *address_taken){
+    if (!stmt)
+        return;
+    switch (stmt->kind){
+    case STMT_BLOCK:
+        for (size_t i = 0; i < stmt->as.block.statement_count; i++)
+            stmt_count_symbol_refs(stmt->as.block.statements[i], name, count, address_taken);
+        break;
+    case STMT_FUNCTION:
+        stmt_count_symbol_refs(stmt->as.function.body, name, count, address_taken);
+        break;
+    case STMT_IF:
+        expr_count_symbol_refs(stmt->as.if_statement.condition, name, count, address_taken);
+        stmt_count_symbol_refs(stmt->as.if_statement.then_branch, name, count, address_taken);
+        stmt_count_symbol_refs(stmt->as.if_statement.else_branch, name, count, address_taken);
+        break;
+    case STMT_WHILE:
+        expr_count_symbol_refs(stmt->as.while_statement.condition, name, count, address_taken);
+        stmt_count_symbol_refs(stmt->as.while_statement.body, name, count, address_taken);
+        break;
+    case STMT_FOR:
+        stmt_count_symbol_refs(stmt->as.for_statement.init, name, count, address_taken);
+        expr_count_symbol_refs(stmt->as.for_statement.condition, name, count, address_taken);
+        stmt_count_symbol_refs(stmt->as.for_statement.step, name, count, address_taken);
+        stmt_count_symbol_refs(stmt->as.for_statement.body, name, count, address_taken);
+        break;
+    case STMT_LET:
+        expr_count_symbol_refs(stmt->as.let.initializer, name, count, address_taken);
+        break;
+    case STMT_ASSIGN:
+        expr_count_symbol_refs(stmt->as.assign.value, name, count, address_taken);
+        break;
+    case STMT_ASSIGN_DEREF:
+        expr_count_symbol_refs(stmt->as.assign_deref.pointer, name, count, address_taken);
+        expr_count_symbol_refs(stmt->as.assign_deref.value, name, count, address_taken);
+        break;
+    case STMT_ASSIGN_INDEX:
+        expr_count_symbol_refs(stmt->as.assign_index.base, name, count, address_taken);
+        expr_count_symbol_refs(stmt->as.assign_index.index, name, count, address_taken);
+        expr_count_symbol_refs(stmt->as.assign_index.value, name, count, address_taken);
+        break;
+    case STMT_ASSIGN_FIELD:
+        expr_count_symbol_refs(stmt->as.assign_field.base, name, count, address_taken);
+        expr_count_symbol_refs(stmt->as.assign_field.value, name, count, address_taken);
+        break;
+    case STMT_EXPRESSION:
+        expr_count_symbol_refs(stmt->as.expression, name, count, address_taken);
+        break;
+    case STMT_RETURN:
+        expr_count_symbol_refs(stmt->as.return_statement.value, name, count, address_taken);
+        break;
+    default:
+        break;
+    }
+}
+static void stmt_count_symbol_refs(const Stmt *stmt, const char *name, size_t *count, int *address_taken){
+    stmt_count_symbol_refs_block(stmt, name, count, address_taken);
+}
+static int loop_binding_is_i64(const LoopBinding *binding){
+    return binding && binding->type.kind == NOLL_TYPE_REF_SCALAR && binding->type.scalar == NOLL_TYPE_I64;
+}
+static int loop_expr_is_symbol(const Expr *expr, const char *name){
+    return expr && expr->kind == EXPR_SYMBOL && expr->as.symbol.name && strcmp(expr->as.symbol.name, name) == 0;
+}
+static int loop_reduce_while_in_block(LoopWalk *walk, Stmt *block, size_t index){
+    Stmt *stmt = block->as.block.statements[index];
+    if (!stmt || stmt->kind != STMT_WHILE)
+        return 0;
+    const Expr *cond = stmt->as.while_statement.condition;
+    if (!cond || cond->kind != EXPR_BINARY ||
+        (cond->as.binary.op != BINARY_LT && cond->as.binary.op != BINARY_LE))
+        return 0;
+    int is_le = cond->as.binary.op == BINARY_LE;
+    if (!loop_expr_is_symbol(cond->as.binary.left, cond->as.binary.left->as.symbol.name) ||
+        cond->as.binary.left->kind != EXPR_SYMBOL)
+        return 0;
+    const char *iname = cond->as.binary.left->as.symbol.name;
+    if (cond->as.binary.right->kind != EXPR_SYMBOL || !cond->as.binary.right->as.symbol.name)
+        return 0;
+    const char *bound = cond->as.binary.right->as.symbol.name;
+    const Stmt *body = stmt->as.while_statement.body;
+    if (!body || body->kind != STMT_BLOCK || body->as.block.statement_count != 2)
+        return 0;
+    const Stmt *assign_s = body->as.block.statements[0];
+    const Stmt *assign_i = body->as.block.statements[1];
+    if (!assign_s || assign_s->kind != STMT_ASSIGN || !assign_i || assign_i->kind != STMT_ASSIGN)
+        return 0;
+    const char *sname = assign_s->as.assign.name;
+    if (!sname || strcmp(assign_i->as.assign.name, iname) != 0 ||
+        strcmp(sname, iname) == 0 || strcmp(sname, bound) == 0 || strcmp(iname, bound) == 0)
+        return 0;
+    /* s = s + i (either order) */
+    const Expr *sexpr = assign_s->as.assign.value;
+    if (!sexpr || sexpr->kind != EXPR_BINARY || sexpr->as.binary.op != BINARY_ADD)
+        return 0;
+    int s_add_ok = (loop_expr_is_symbol(sexpr->as.binary.left, sname) && loop_expr_is_symbol(sexpr->as.binary.right, iname)) ||
+                   (loop_expr_is_symbol(sexpr->as.binary.left, iname) && loop_expr_is_symbol(sexpr->as.binary.right, sname));
+    if (!s_add_ok)
+        return 0;
+    /* i = i + 1 (either order) */
+    const Expr *iexpr = assign_i->as.assign.value;
+    if (!iexpr || iexpr->kind != EXPR_BINARY || iexpr->as.binary.op != BINARY_ADD)
+        return 0;
+    int i_add_ok = (loop_expr_is_symbol(iexpr->as.binary.left, iname) && expr_is_int_const_bits(iexpr->as.binary.right, 1)) ||
+                   (expr_is_int_const_bits(iexpr->as.binary.left, 1) && loop_expr_is_symbol(iexpr->as.binary.right, iname));
+    if (!i_add_ok)
+        return 0;
+    const LoopBinding *ib = loop_walk_find(walk, iname);
+    const LoopBinding *sb = loop_walk_find(walk, sname);
+    const LoopBinding *bb = loop_walk_find(walk, bound);
+    if (!loop_binding_is_i64(ib) || !loop_binding_is_i64(sb) || !loop_binding_is_i64(bb))
+        return 0;
+    if (!ib->has_const || (ib->const_val != 0 && ib->const_val != 1))
+        return 0;
+    if (is_le && ib->const_val != 1)
+        return 0;
+    /* i referenced exactly in cond + both body assignments, and
+     * neither i nor s is address-taken anywhere in the function;
+     * the synthetic temp name must be unused. */
+    size_t icount = 0;
+    size_t scount = 0;
+    size_t tcount = 0;
+    int iaddr = 0;
+    int saddr = 0;
+    int taddr = 0;
+    stmt_count_symbol_refs(walk->function_root, iname, &icount, &iaddr);
+    stmt_count_symbol_refs(walk->function_root, sname, &scount, &saddr);
+    stmt_count_symbol_refs(walk->function_root, "__noll_trips", &tcount, &taddr);
+    if (icount != 3 || iaddr || saddr || tcount != 0)
+        return 0;
+    (void)scount;
+    /* Build the closed-form replacement block via the parser. */
+    char source[1024];
+    int written;
+    if (!is_le){
+        written = snprintf(source, sizeof(source),
+            "{ if (%s >= %lld) { let __noll_trips: i64 = %s - %lld; "
+            "if (__noll_trips > 0) { "
+            "if (__noll_trips %% 2 == 0) { %s = %s + __noll_trips * %lld + (__noll_trips / 2) * (__noll_trips - 1); } "
+            "else { %s = %s + __noll_trips * %lld + __noll_trips * ((__noll_trips - 1) / 2); } } } }",
+            bound, (long long)ib->const_val, bound, (long long)ib->const_val,
+            sname, sname, (long long)ib->const_val,
+            sname, sname, (long long)ib->const_val);
+    } else {
+        written = snprintf(source, sizeof(source),
+            "{ if (%s >= 1) { let __noll_trips: i64 = %s - 1; "
+            "if (__noll_trips %% 2 == 0) { %s = %s + (__noll_trips + 1) + (__noll_trips / 2) * (__noll_trips + 1); } "
+            "else { %s = %s + (__noll_trips + 1) + __noll_trips * ((__noll_trips + 1) / 2); } } }",
+            bound, bound, sname, sname, sname, sname);
+    }
+    if (written < 0 || (size_t)written >= sizeof(source))
+        return 0;
+    Lexer lexer;
+    Parser parser;
+    lexer_init(&lexer, source);
+    parser_init(&parser, &lexer);
+    Stmt *replacement = parser_parse_statement(&parser);
+    if (!replacement || parser.current.kind != TOKEN_EOF){
+        if (replacement)
+            stmt_free(replacement);
+        return 0;
+    }
+    stmt_free(stmt);
+    block->as.block.statements[index] = replacement;
+    return 1;
+}
+static void loop_walk_stmt(LoopWalk *walk, Stmt *stmt);
+static void loop_walk_block(LoopWalk *walk, Stmt *block){
+    if (!block || block->kind != STMT_BLOCK)
+        return;
+    size_t saved = walk->count;
+    for (size_t i = 0; i < block->as.block.statement_count; i++){
+        Stmt *child = block->as.block.statements[i];
+        if (!child)
+            continue;
+        if (child->kind == STMT_LET){
+            int has_const = 0;
+            int64_t const_val = 0;
+            const Expr *init = child->as.let.initializer;
+            if (init && init->kind == EXPR_NUMBER && noll_int_literal_is_integer(init->as.number.lexeme)){
+                const_val = noll_parse_int_literal_bits(init->as.number.lexeme);
+                has_const = 1;
+            }
+            loop_walk_push(walk, child->as.let.name, child->as.let.type, has_const, const_val);
+        }
+        if (child->kind == STMT_WHILE){
+            if (!loop_reduce_while_in_block(walk, block, i))
+                loop_walk_stmt(walk, child);
+            continue;
+        }
+        loop_walk_stmt(walk, child);
+    }
+    walk->count = saved;
+}
+static void loop_walk_stmt(LoopWalk *walk, Stmt *stmt){
+    if (!stmt || walk->oom)
+        return;
+    switch (stmt->kind){
+    case STMT_BLOCK:
+        loop_walk_block(walk, stmt);
+        break;
+    case STMT_FUNCTION: {
+        size_t saved = walk->count;
+        const Stmt *saved_root = walk->function_root;
+        walk->function_root = stmt;
+        for (size_t i = 0; i < stmt->as.function.parameter_count; i++){
+            NollTypeRef ty = stmt->as.function.parameter_types ? stmt->as.function.parameter_types[i] : (NollTypeRef){0};
+            loop_walk_push(walk, stmt->as.function.parameters[i], ty, 0, 0);
+        }
+        loop_walk_stmt(walk, stmt->as.function.body);
+        walk->function_root = saved_root;
+        walk->count = saved;
+        break;
+    }
+    case STMT_IF:
+        loop_walk_stmt(walk, stmt->as.if_statement.then_branch);
+        if (stmt->as.if_statement.else_branch)
+            loop_walk_stmt(walk, stmt->as.if_statement.else_branch);
+        break;
+    case STMT_WHILE:
+        loop_walk_stmt(walk, stmt->as.while_statement.body);
+        break;
+    case STMT_FOR:
+        loop_walk_stmt(walk, stmt->as.for_statement.init);
+        loop_walk_stmt(walk, stmt->as.for_statement.step);
+        loop_walk_stmt(walk, stmt->as.for_statement.body);
+        break;
+    default:
+        break;
+    }
+}
+static void ast_reduce_canonical_loops(Stmt *stmt){
+    LoopWalk walk;
+    memset(&walk, 0, sizeof(walk));
+    walk.function_root = stmt;
+    loop_walk_stmt(&walk, stmt);
+    free(walk.items);
+}
+
+/* Proven affine recurrence recognition (Round 12):
+ *   f(x) = 0            if x <= 0
+ *   f(x) = f(x - 1) + 1 otherwise
+ * with a single integer parameter and identical return type,
+ * no other statements, calls, captures or side effects.
+ * For integer x the recurrence evaluates to max(x, 0) exactly:
+ * for x > 0 it recurses x times adding 1 (partial sums never
+ * exceed x, so no i64 overflow), for x <= 0 it returns 0.
+ * The only observable difference is resource exhaustion on
+ * huge positive inputs (deep recursion in the original would
+ * overflow the stack; the closed form returns the value).
+ * On a match the body is replaced by an equivalent synthetic
+ * "{ if (x <= 0) { return 0; } return x; }" parsed through the
+ * ordinary frontend, so all downstream stages see plain code. */
+static int expr_is_param_symbol(const Expr *expr, const char *name){
+    return expr && expr->kind == EXPR_SYMBOL && expr->as.symbol.name &&
+        strcmp(expr->as.symbol.name, name) == 0;
+}
+static int expr_is_int_const_bits(const Expr *expr, int64_t bits){
+    return expr && expr->kind == EXPR_NUMBER && expr->as.number.lexeme &&
+        noll_int_literal_is_integer(expr->as.number.lexeme) &&
+        noll_parse_int_literal_bits(expr->as.number.lexeme) == bits;
+}
+static int stmt_is_return_const_bits(const Stmt *stmt, int64_t bits){
+    if (!stmt || stmt->kind != STMT_RETURN)
+        return 0;
+    return expr_is_int_const_bits(stmt->as.return_statement.value, bits);
+}
+static int match_down_recurrence(const Stmt *stmt, Stmt **synthetic_out){
+    *synthetic_out = NULL;
+    const char *name = stmt->as.function.name;
+    if (!name || !name[0] || stmt->as.function.parameter_count != 1 ||
+        !stmt->as.function.parameter_types || !stmt->as.function.parameters ||
+        !stmt->as.function.parameters[0])
+        return 0;
+    NollTypeRef param_ty = stmt->as.function.parameter_types[0];
+    NollTypeRef return_ty = stmt->as.function.return_type;
+    if (param_ty.kind != NOLL_TYPE_REF_SCALAR || return_ty.kind != NOLL_TYPE_REF_SCALAR ||
+        !noll_type_is_integer(param_ty.scalar) || return_ty.scalar != param_ty.scalar)
+        return 0;
+    const Stmt *body = stmt->as.function.body;
+    if (!body || body->kind != STMT_BLOCK || body->as.block.statement_count != 2)
+        return 0;
+    const char *param = stmt->as.function.parameters[0];
+    const Stmt *s0 = body->as.block.statements[0];
+    const Stmt *s1 = body->as.block.statements[1];
+    if (!s0 || s0->kind != STMT_IF || s0->as.if_statement.else_branch || !s1 || s1->kind != STMT_RETURN)
+        return 0;
+    const Expr *cond = s0->as.if_statement.condition;
+    int cond_ok = 0;
+    if (cond && cond->kind == EXPR_BINARY){
+        const Expr *left = cond->as.binary.left;
+        const Expr *right = cond->as.binary.right;
+        if ((cond->as.binary.op == BINARY_LE && expr_is_param_symbol(left, param) && expr_is_int_const_bits(right, 0)) ||
+            (cond->as.binary.op == BINARY_LT && expr_is_param_symbol(left, param) && expr_is_int_const_bits(right, 1)) ||
+            (cond->as.binary.op == BINARY_GE && expr_is_int_const_bits(left, 0) && expr_is_param_symbol(right, param)) ||
+            (cond->as.binary.op == BINARY_GT && expr_is_int_const_bits(left, 1) && expr_is_param_symbol(right, param)))
+            cond_ok = 1;
+    }
+    if (!cond_ok)
+        return 0;
+    const Stmt *then_stmt = s0->as.if_statement.then_branch;
+    if (then_stmt && then_stmt->kind == STMT_BLOCK && then_stmt->as.block.statement_count == 1)
+        then_stmt = then_stmt->as.block.statements[0];
+    if (!stmt_is_return_const_bits(then_stmt, 0))
+        return 0;
+    const Expr *ret = s1->as.return_statement.value;
+    if (!ret || ret->kind != EXPR_BINARY || ret->as.binary.op != BINARY_ADD)
+        return 0;
+    const Expr *call_expr = NULL;
+    if (expr_is_int_const_bits(ret->as.binary.left, 1))
+        call_expr = ret->as.binary.right;
+    else if (expr_is_int_const_bits(ret->as.binary.right, 1))
+        call_expr = ret->as.binary.left;
+    if (!call_expr || call_expr->kind != EXPR_CALL ||
+        !call_expr->as.call.name || strcmp(call_expr->as.call.name, name) != 0 ||
+        call_expr->as.call.argument_count != 1)
+        return 0;
+    const Expr *arg = call_expr->as.call.arguments[0];
+    if (!arg || arg->kind != EXPR_BINARY || arg->as.binary.op != BINARY_SUB ||
+        !expr_is_param_symbol(arg->as.binary.left, param) ||
+        !expr_is_int_const_bits(arg->as.binary.right, 1))
+        return 0;
+    size_t length = strlen(param) * 2 + 48;
+    char *source = malloc(length);
+    if (!source)
+        return 0;
+    snprintf(source, length, "{ if (%s <= 0) { return 0; } return %s; }", param, param);
+    Lexer lexer;
+    Parser parser;
+    lexer_init(&lexer, source);
+    parser_init(&parser, &lexer);
+    Stmt *synthetic = parser_parse_statement(&parser);
+    int ok = synthetic && parser.current.kind == TOKEN_EOF;
+    free(source);
+    if (!ok){
+        if (synthetic)
+            stmt_free(synthetic);
+        return 0;
+    }
+    *synthetic_out = synthetic;
+    return 1;
+}
+
 typedef struct {
     char *name;
     int id;
@@ -4190,7 +4644,15 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
             }
         }
 
-            lower_stmt(&child, stmt->as.function.body);
+            {
+                Stmt *synthetic_body = NULL;
+                const Stmt *effective_body = stmt->as.function.body;
+                if (match_down_recurrence(stmt, &synthetic_body))
+                    effective_body = synthetic_body;
+                lower_stmt(&child, effective_body);
+                if (synthetic_body)
+                    stmt_free(synthetic_body);
+            }
             finish_function(&child);
         }
         if (child.status == IR_LOWER_OK){
@@ -4279,6 +4741,7 @@ IrLowerStatus ir_lower_statement_diag(const Stmt *statement, IrModule **result, 
             diagnostic->status = IR_LOWER_INVALID_AST;
         return IR_LOWER_INVALID_AST;
     }
+    ast_reduce_canonical_loops((Stmt *)statement);
     IrModule *module = ir_module_new();
     if (!module){
         if (diagnostic)

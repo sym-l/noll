@@ -182,6 +182,10 @@ static void test_typechecking(void){
 static void test_typed_execution(void){
     check_three("{ let x: i64 = 7 / 2; to_f64(x) }", 3);
     check_three("{ let x = 7 / 2; x }", 3.5);
+    /* Round 12: canonical loop reduction agrees in all layers. */
+    check_three("{ let s: i64 = 7; let i: i64 = 1; let n: i64 = 10; while (i <= n) { s = s + i; i = i + 1 } to_f64(s) }", 62);
+    check_three("{ let s: i64 = 0; let i: i64 = 0; let n: i64 = 10; while (i < n) { s = s + i; i = i + 1 } to_f64(s) }", 45);
+    check_three("{ let s: i64 = 3; let i: i64 = 1; let n: i64 = 0; while (i <= n) { s = s + i; i = i + 1 } to_f64(s) }", 3);
     /* Round 8: exact integer literal boundaries in all layers. */
     check_three("{ let x: i64 = 9223372036854775807; if (x % 10 == 7) { 1 } else { 0 } }", 1);
     check_three("{ let x: i64 = -9223372036854775808; if (x % 10 == -8) { 1 } else { 0 } }", 1);
