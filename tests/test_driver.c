@@ -724,8 +724,26 @@ static void test_opt_levels(void){
         assert(read_double_output(out_path) == 5050);
     }
 }
+static void test_freestanding(void){
+    const char *compiler = find_compiler();
+    assert(compiler != NULL);
+    char src_path[512];
+    char exe_path[1024];
+    char cmd[4096];
+    tmp_path(src_path, sizeof(src_path), "noll_driver_freestanding.noll");
+    snprintf(exe_path, sizeof(exe_path), "%s.exe", src_path);
+    write_text(src_path, "fn fib(n: i64) -> i64 { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); } fn main() -> i32 { if (fib(20) != 6765) { return 1; } return 42; }");
+    snprintf(cmd, sizeof(cmd), "%s --freestanding %s -o %s", compiler, src_path, exe_path);
+    assert(run_command(cmd) == 0);
+    int status = system(exe_path);
+    assert(status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    write_text(src_path, "{ 42 }");
+    snprintf(cmd, sizeof(cmd), "%s --freestanding %s -o %s 2>/dev/null", compiler, src_path, exe_path);
+    assert(run_command(cmd) != 0);
+}
 int main(void){
     test_help_version_and_invalid();
+    test_freestanding();
     test_opt_levels();
     test_compile_and_run();
     test_c_interop();
