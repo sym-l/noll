@@ -1290,7 +1290,7 @@ static int inline_reaches(const IrModule *module, size_t from, size_t target, un
     }
     return 0;
 }
-static int inline_eligible(const IrModule *module, size_t callee_index){
+static int inline_eligible(const IrModule *module, size_t callee_index, size_t max_instructions){
     const IrFunction *callee = &module->functions[callee_index];
     if (callee->lexical_parent_id > 0 || callee->capture_count || callee->return_is_aggregate)
         return 0;
@@ -1307,7 +1307,7 @@ static int inline_eligible(const IrModule *module, size_t callee_index){
                 return 0;
         }
     }
-    if (!callee->instruction_count || callee->instruction_count > 96)
+    if (!callee->instruction_count || callee->instruction_count > max_instructions)
         return 0;
     unsigned char *visited = calloc(module->function_count ? module->function_count : 1, 1);
     if (!visited)
@@ -1413,6 +1413,9 @@ static int inline_push(IrInstruction ***items, size_t *count, size_t *capacity, 
     return 1;
 }
 IrOptStatus ir_inline_small(IrModule *module){
+    return ir_inline_small_with_limit(module, 96);
+}
+IrOptStatus ir_inline_small_with_limit(IrModule *module, size_t max_instructions){
     if (!module)
         return IR_OPT_INVALID_MODULE;
     for (size_t ci = 0; ci < module->function_count; ci++){
@@ -1431,7 +1434,7 @@ IrOptStatus ir_inline_small(IrModule *module){
                 for (size_t t = 0; t < module->function_count; t++){
                     if (module->functions[t].id == call->function_id){
                         if (call->argument_count == module->functions[t].parameter_count &&
-                            inline_eligible(module, t)){
+                            inline_eligible(module, t, max_instructions)){
                             site = i;
                             callee_index = t;
                             found = 1;

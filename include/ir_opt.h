@@ -27,6 +27,7 @@ IrOptStatus ir_optimize_module(const IrModule *input, const IrOptOptions *option
  * the driver between IR lowering and optimization so the
  * optimizer can fold the inlined bodies. */
 IrOptStatus ir_inline_small(IrModule *module);
+IrOptStatus ir_inline_small_with_limit(IrModule *module, size_t max_instructions);
 /* Hoists loop-invariant IR constants to loop preheaders. */
 IrOptStatus ir_hoist_constants(IrModule *module);
 IrOptStatus ir_optimize_function(const IrFunction *input, const IrOptOptions *options, IrFunction **result);
