@@ -107,3 +107,20 @@ fn strbuf_free(b: *StrBuf) -> void {
     b.len = 0;
     b.cap = 0;
 }
+
+// Iterator helpers: index walks usable with range loops.
+fn ivec_sum(v: *IntVec) -> i64 {
+    let s: i64 = 0;
+    let i: i64 = 0;
+    while (i < v.len) { s = s + ivec_get(v, i); i = i + 1; }
+    return s;
+}
+
+fn ivec_contains(v: *IntVec, x: i64) -> bool {
+    let i: i64 = 0;
+    while (i < v.len) {
+        if (ivec_get(v, i) == x) { return true; }
+        i = i + 1;
+    }
+    return false;
+}

@@ -1,0 +1,31 @@
+// std.result: Result-style error propagation helpers.
+// Import with: import "std/result.noll";
+// A Result is any tagged enum with one-payload Ok and Err
+// variants; the ? operator unwraps Ok and propagates Err.
+
+enum ResI64: i32 { Ok(i64), Err(i64) }
+enum ResPtr: u64 { Ok(*u8), Err(i64) }
+
+fn res_ok_i64(v: i64) -> ResI64 {
+    return ResI64.Ok(v);
+}
+
+fn res_err_i64(code: i64) -> ResI64 {
+    return ResI64.Err(code);
+}
+
+fn res_ok_ptr(v: *u8) -> ResPtr {
+    return ResPtr.Ok(v);
+}
+
+fn res_err_ptr(code: i64) -> ResPtr {
+    return ResPtr.Err(code);
+}
+
+// Unwraps a ResI64, returning the Err code mapped to -1 on Ok 0
+// is not distinguishable; prefer match for real code. This is
+// only a convenience for callers that treat Err as fatal-ish.
+fn res_unwrap_i64(r: ResI64) -> i64 {
+    let v: i64 = match r { ResI64.Ok(x) => x, ResI64.Err(e) => -1000000 - e };
+    return v;
+}
