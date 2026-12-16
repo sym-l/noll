@@ -127,6 +127,8 @@ static void test_compile_and_run(void){
     compile_and_run(compiler, "noll_driver_typed_add.noll", "{ fn add(a: i64, b: i64) -> i64 { return a + b } to_f64(add(40, 2)) }", 42);
     compile_and_run(compiler, "noll_driver_typed_fact.noll", "{ fn fact(n: i64) -> i64 { if (n <= 1) { return 1 } return n * fact(n - 1) } to_f64(fact(10)) }", 3628800);
     compile_and_run(compiler, "noll_driver_typed_loop.noll", "{ let s: i64 = 0; let i: i64 = 1; while (i <= 100) { s = s + i; i = i + 1 } to_f64(s) }", 5050);
+    compile_and_exit(compiler, "noll_driver_range_for.noll", "fn main() -> i32 { let s: i64 = 0; for i in 1..5 { s = s + i; } if (s != 10) { return 1; } let t: i64 = 0; for j in 10..0 { t = t + 1; } if (t != 0) { return 2; } let u: i64 = 0; for k in 0..4 { if (k == 2) { continue; } u = u + k; } if (u != 4) { return 3; } return 0; }", 0);
+    compile_and_run(compiler, "noll_driver_range_sum.noll", "{ let s: i64 = 0; for i in 0..10 { s = s + i; } to_f64(s) }", 45);
     /* Self-tail-recursion becomes a loop: deep calls must not
      * grow the stack, and swapped arguments update in parallel. */
     compile_and_run(compiler, "noll_driver_tailcall_deep.noll", "{ fn down(n: i64, acc: i64) -> i64 { if (n <= 0) { return acc; } return down(n - 1, acc + n); } to_f64(down(1000000, 0)) }", 500000500000);
