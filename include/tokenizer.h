@@ -55,6 +55,7 @@ typedef enum {
     TOKEN_SEMICOLON,  /* ; */
     TOKEN_COMMA,       /* , */
     TOKEN_DOT,         /* . */
+    TOKEN_DOTDOT,      /* .. */
 
     // conditional things
     TOKEN_IF,       /* if */

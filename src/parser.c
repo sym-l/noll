@@ -632,6 +632,16 @@ static Expr *parse_postfix(Parser *parser){
             continue;
         }
         if (check(parser, TOKEN_DOT)){
+            /* '..' range operator: if the token after this dot is
+             * another dot (or DOTDOT follows), stop postfix parsing
+             * so the range parser sees the separator. We peek by
+             * saving lexer state through a clone-free lookahead:
+             * the lexer cursor position is in parser->lexer. */
+            {
+                const char *src_tail = parser->current.start + parser->current.length;
+                if (src_tail[0] == '.')
+                    break;
+            }
             Token dot = parser->current;
             advance(parser);
             if (!check(parser, TOKEN_IDENT)){
@@ -1559,14 +1569,215 @@ static int for_clause_kind_ok(const Stmt *stmt){
  * assignment, or expression statement (its own semicolon is the
  * separator) or empty; an empty condition means true; the step
  * is an assignment/expression statement or empty. */
+static char *copy_range(Parser *parser, const char *start, size_t length){
+    (void)parser;
+    char *copy = malloc(length + 1);
+    if (!copy)
+        return NULL;
+    memcpy(copy, start, length);
+    copy[length] = '\0';
+    return copy;
+}
+/* Range form: for name in lo..hi { body } desugars to a C-style
+ * for over a fresh i64 variable (hi itself evaluated once into a
+ * hidden bound, exclusive; hi + bare ..= is inclusive). Bounds
+ * must be integer-valued; the checker enforces the types. */
+static Stmt *parse_for_range(Parser *parser, Token token, Token name_token, int inclusive){
+    /* lo is a primary/postfix expression only: a full binary
+     * parse would swallow the range operator. Parse a unary
+     * expression, then require DOTDOT (or DOT DOT) before hi. */
+    Expr *lo = parse_unary(parser);
+    (void)inclusive;
+    if (parser->current.kind == TOKEN_DOTDOT){
+        advance(parser);
+    } else if (parser->current.kind == TOKEN_DOT){
+        advance(parser);
+        if (parser->current.kind != TOKEN_DOT){
+            set_error_expected(parser, "'..'");
+            expr_free(lo);
+            return NULL;
+        }
+        advance(parser);
+    } else {
+        set_error_expected(parser, "'..'");
+        expr_free(lo);
+        return NULL;
+    }
+    if (!lo)
+        return NULL;
+    Expr *hi = parser_parse_expression(parser);
+    if (!hi){
+        expr_free(lo);
+        return NULL;
+    }
+    if (!check(parser, TOKEN_LBRACE)){
+        set_error_expected(parser, "'{'");
+        expr_free(lo);
+        expr_free(hi);
+        return NULL;
+    }
+    Stmt *body = parse_block(parser);
+    if (!body){
+        expr_free(lo);
+        expr_free(hi);
+        return NULL;
+    }
+    char *name = copy_range(parser, name_token.start, name_token.length);
+    char *bound_name = copy_range(parser, "__noll_range_hi", 14);
+    if (!name || !bound_name){
+        free(name);
+        free(bound_name);
+        expr_free(lo);
+        expr_free(hi);
+        stmt_free(body);
+        return NULL;
+    }
+    Stmt *init_let = stmt_let(name, strlen(name), lo);
+    Stmt *bound_let = stmt_let(bound_name, strlen(bound_name), hi);
+    if (init_let)
+        init_let->as.let.type = noll_type_ref_scalar(NOLL_TYPE_I64);
+    if (bound_let)
+        bound_let->as.let.type = noll_type_ref_scalar(NOLL_TYPE_I64);
+    Expr *condition = NULL;
+    Expr *step_expr = NULL;
+    Stmt *step = NULL;
+    Stmt *stmt = NULL;
+    if (!init_let || !bound_let)
+        goto range_fail;
+    {
+        Expr *var_ref = expr_symbol(name, strlen(name));
+        Expr *bound_ref = expr_symbol(bound_name, strlen(bound_name));
+        if (!var_ref || !bound_ref){
+            expr_free(var_ref);
+            expr_free(bound_ref);
+            goto range_fail;
+        }
+        condition = expr_binary(inclusive ? BINARY_LE : BINARY_LT, var_ref, bound_ref);
+        if (!condition)
+            goto range_fail;
+    }
+    {
+        Expr *var_ref = expr_symbol(name, strlen(name));
+        Expr *one = expr_number("1", 1);
+        if (!var_ref || !one){
+            expr_free(var_ref);
+            expr_free(one);
+            goto range_fail;
+        }
+        step_expr = expr_binary(BINARY_ADD, var_ref, one);
+        if (!step_expr)
+            goto range_fail;
+        step = stmt_assign(name, strlen(name), step_expr);
+        if (!step)
+            goto range_fail;
+        step_expr = NULL;
+    }
+    {
+        Stmt **stmts = malloc(2 * sizeof(*stmts));
+        if (!stmts)
+            goto range_fail;
+        stmts[0] = bound_let;
+        stmts[1] = stmt_for(init_let, condition, step, body);
+        if (!stmts[1]){
+            free(stmts);
+            goto range_fail;
+        }
+        bound_let = NULL;
+        init_let = NULL;
+        condition = NULL;
+        step = NULL;
+        body = NULL;
+        stmt = located_stmt(stmt_block(stmts, 2), token);
+        if (!stmt){
+            stmt_free(stmts[0]);
+            stmt_free(stmts[1]);
+            free(stmts);
+            return NULL;
+        }
+    }
+    free(name);
+    free(bound_name);
+    match(parser, TOKEN_SEMICOLON);
+    return stmt;
+range_fail:
+    free(name);
+    free(bound_name);
+    stmt_free(init_let);
+    stmt_free(bound_let);
+    expr_free(condition);
+    expr_free(step_expr);
+    stmt_free(step);
+    expr_free(lo);
+    expr_free(hi);
+    stmt_free(body);
+    return NULL;
+}
 static Stmt *parse_for(Parser *parser, Token token){
     Stmt *init = NULL;
     Expr *condition = NULL;
     Stmt *step = NULL;
     Stmt *body = NULL;
+    if (parser->current.kind == TOKEN_IDENT){
+        Token name_token = parser->current;
+        advance(parser);
+        if (parser->current.kind == TOKEN_IDENT && parser->current.length == 2 &&
+            parser->current.start[0] == 'i' && parser->current.start[1] == 'n'){
+            advance(parser);
+            return parse_for_range(parser, token, name_token, 0);
+        }
+        set_error_expected(parser, "'('");
+        return NULL;
+    }
     if (!match(parser, TOKEN_LPAREN)){
         set_error_expected(parser, "'('");
         return NULL;
+    }
+    /* Range form detection: IDENT 'in' ..  ('in' is a plain
+     * identifier in this lexer, matched by text). */
+    if (parser->current.kind == TOKEN_IDENT){
+        Token saved = parser->current;
+        advance(parser);
+        int is_range_kw = saved.length == 2 && saved.start[0] == 'i' && saved.start[1] == 'n';
+        if (is_range_kw && parser->current.kind == TOKEN_IDENT){
+            return parse_for_range(parser, token, saved, 0);
+        }
+        /* Not a range: rewind by re-lexing is not available, so
+         * treat the identifier as the start of the classic init
+         * statement via the normal statement parser path is not
+         * possible here; fall through by parsing assignment to
+         * this name is handled below through saved. */
+        if (is_range_kw){
+            set_error_expected(parser, "range variable");
+            return NULL;
+        }
+        if (parser->current.kind == TOKEN_ASSIGN){
+            advance(parser);
+            Expr *value = parser_parse_expression(parser);
+            if (!value)
+                return NULL;
+            if (!match(parser, TOKEN_SEMICOLON)){
+                set_error_expected(parser, "';'");
+                expr_free(value);
+                return NULL;
+            }
+            init = stmt_assign(saved.start, saved.length, value);
+            if (!init){
+                expr_free(value);
+                return NULL;
+            }
+        } else if (parser->current.kind == TOKEN_SEMICOLON){
+            advance(parser);
+            Expr *value = expr_symbol(saved.start, saved.length);
+            init = located_stmt(stmt_expression(value), saved);
+            if (!init){
+                expr_free(value);
+                return NULL;
+            }
+        } else {
+            set_error_expected(parser, "for initializer");
+            return NULL;
+        }
+        goto classic_condition;
     }
     if (match(parser, TOKEN_SEMICOLON)){
         init = NULL;
@@ -1579,6 +1790,7 @@ static Stmt *parse_for(Parser *parser, Token token){
             goto fail;
         }
     }
+classic_condition:
     if (match(parser, TOKEN_SEMICOLON)){
         condition = NULL;
     } else {
