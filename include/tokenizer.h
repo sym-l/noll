@@ -56,6 +56,7 @@ typedef enum {
     TOKEN_COMMA,       /* , */
     TOKEN_DOT,         /* . */
     TOKEN_DOTDOT,      /* .. */
+    TOKEN_DOTDOTEQ,    /* ..= */
 
     // conditional things
     TOKEN_IF,       /* if */

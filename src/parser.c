@@ -1596,6 +1596,14 @@ static Stmt *parse_for_range(Parser *parser, Token token, Token name_token, int 
     Expr *lo = parse_unary(parser);
     (void)inclusive;
     if (parser->current.kind == TOKEN_DOTDOT){
+        inclusive = 0;
+        advance(parser);
+        if (parser->current.kind == TOKEN_ASSIGN){
+            inclusive = 1;
+            advance(parser);
+        }
+    } else if (parser->current.kind == TOKEN_DOTDOTEQ){
+        inclusive = 1;
         advance(parser);
     } else if (parser->current.kind == TOKEN_DOT){
         advance(parser);

@@ -163,8 +163,8 @@ static Token scan_number(
 ) {
     while (isdigit((unsigned char)peek(lexer)))
         advance(lexer);
-    /* Range operator: digits followed by '..' ends the number
-     * (peek_next is the char after the current one). */
+    /* Range operator: digits followed by '..' (or '..=') ends
+     * the number (peek_next is the char after the current one). */
     if (peek(lexer) == '.' && peek_next(lexer) == '.')
         return make_token(lexer, TOKEN_NUMBER, start, line, column);
     /* Decimal part */
@@ -373,7 +373,7 @@ Token lexer_next_token(Lexer *lexer)
         case ':': return make_token(lexer, TOKEN_COLON, start, line, column);
         case ';': return make_token(lexer, TOKEN_SEMICOLON, start, line, column);
         case '.':
-            if (peek_next(lexer) == '.'){
+            if (peek(lexer) == '.'){
                 advance(lexer);
                 return make_token(lexer, TOKEN_DOTDOT, start, line, column);
             }
