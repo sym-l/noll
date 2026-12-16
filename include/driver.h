@@ -63,6 +63,7 @@ typedef struct {
      * Zero means "derive from optimize" for API compatibility. */
     int opt_level;
     int object_only;
+    int freestanding;
     const char *input_path;
     const char *output_path;
     const char *executable_path;

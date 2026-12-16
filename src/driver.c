@@ -158,14 +158,17 @@ static char *find_runtime_lib(const NollDriverOptions *options){
     }
     return NULL;
 }
-static NollDriverStatus run_link(const char *object_path, const char *runtime_lib, const char *output_path, const char *shim_path, const char *extern_args){
+static NollDriverStatus run_link(const char *object_path, const char *runtime_lib, const char *output_path, const char *shim_path, const char *extern_args, int freestanding){
     if (!extern_args)
         extern_args = "";
     size_t length = strlen(object_path) + strlen(runtime_lib) + strlen(output_path) + strlen(shim_path) + strlen(extern_args) + 64;
     char *command = malloc(length);
     if (!command)
         return NOLL_DRIVER_OUT_OF_MEMORY;
-    snprintf(command, length, "cc %s %s %s%s -lm -o %s", shim_path, object_path, runtime_lib, extern_args, output_path);
+    if (freestanding)
+        snprintf(command, length, "cc -nostdlib -static %s %s %s%s -o %s", shim_path, object_path, runtime_lib, extern_args, output_path);
+    else
+        snprintf(command, length, "cc %s %s %s%s -lm -o %s", shim_path, object_path, runtime_lib, extern_args, output_path);
     int result = system(command);
     free(command);
     return result == 0 ? NOLL_DRIVER_OK : NOLL_DRIVER_LINK_FAILED;
@@ -848,7 +851,23 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             static const char typed_shim_text[] =
                 "extern int noll_main_entry(void);\n"
                 "int main(void) { return noll_main_entry(); }\n";
+            static const char freestanding_shim_text[] =
+                "extern int noll_main_entry(void);\n"
+                "void _start(void) {\n"
+                "    int result = noll_main_entry();\n"
+                "    __asm__ volatile(\"syscall\" :: \"a\"((long)60), \"D\"((long)(result & 255)) : \"rcx\", \"r11\", \"memory\");\n"
+                "    __builtin_unreachable();\n"
+                "}\n";
             const char *shim_text = typed_main ? typed_shim_text : legacy_shim_text;
+            if (options->freestanding){
+                if (!typed_main){
+                    stage = NOLL_STAGE_LINK;
+                    status = NOLL_DRIVER_LINK_FAILED;
+                    set_diag(diagnostic, stage, status, "freestanding requires a typed fn main() -> i32 entry", 0, 0);
+                    goto done;
+                }
+                shim_text = freestanding_shim_text;
+            }
             if (!write_file(shim_path, shim_text, strlen(shim_text))){
                 stage = NOLL_STAGE_LINK;
                 status = NOLL_DRIVER_IO_ERROR;
@@ -869,7 +888,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             set_diag(diagnostic, stage, status, "path contains unsupported characters", 0, 0);
             goto done;
         }
-        status = run_link(object_path, runtime_lib, output_path, shim_path, options->extern_args);
+        status = run_link(object_path, runtime_lib, output_path, shim_path, options->extern_args, options->freestanding);
         if (status != NOLL_DRIVER_OK){
             stage = NOLL_STAGE_LINK;
             set_diag(diagnostic, stage, status, "system linker failed", 0, 0);
@@ -929,6 +948,7 @@ static void print_usage(FILE *stream){
         "  -O3                   -O2 with a larger inline budget\n"
         "  --no-optimize         disable IR optimization\n"
         "  --object-only         same as -c\n"
+        "  --freestanding        _start entry, -nostdlib static link (typed main only)\n"
         "  --dump-mir <file>     dump MIR to a file\n"
         "  --dump-machine <file> dump Machine IR to a file\n"
         "  --dump-code <file>    dump emitted machine code as hex\n"
@@ -992,7 +1012,9 @@ int noll_driver_main(int argc, char **argv){
             print_usage(stdout);
             return 0;
         }
-        if (strcmp(arg, "-c") == 0 || strcmp(arg, "--object-only") == 0){
+        if (strcmp(arg, "--freestanding") == 0){
+            options.freestanding = 1;
+        } else if (strcmp(arg, "-c") == 0 || strcmp(arg, "--object-only") == 0){
             options.object_only = 1;
         } else if (strcmp(arg, "-O") == 0 || strcmp(arg, "--optimize") == 0){
             options.optimize = 1;
