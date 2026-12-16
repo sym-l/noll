@@ -356,7 +356,7 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
         return X86_FRAME_OVERFLOW;
     }
     function->frame = frame;
-    if (!function->capture_count){
+    if (!function->capture_count && function->parameter_count <= 6){
         int omit = 1;
         for (size_t p = 0; p < function->parameter_count && omit; p++){
             const X86Operand *operand = &function->parameters[p].location;
