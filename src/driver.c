@@ -227,6 +227,9 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     }
     NollDriverStatus status = NOLL_DRIVER_OK;
     NollStage stage = NOLL_STAGE_NONE;
+    int opt_level = options->opt_level ? options->opt_level : (options->optimize ? 2 : 0);
+    if (opt_level > 3)
+        opt_level = 3;
     char *source = NULL;
     Stmt *stmt = NULL;
     IrModule *ir = NULL;
@@ -383,9 +386,12 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=IRLOWER t=%.3f\n", noll_profile_now());
     {
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=PREINLINE t=%.3f\n", noll_profile_now());
-        IrOptStatus inline_status = ir_inline_small(ir);
-        if (inline_status == IR_OPT_OK)
-            inline_status = ir_hoist_constants(ir);
+        IrOptStatus inline_status = IR_OPT_OK;
+        if (opt_level >= 2){
+            inline_status = ir_inline_small_with_limit(ir, opt_level >= 3 ? 192 : 96);
+            if (inline_status == IR_OPT_OK)
+                inline_status = ir_hoist_constants(ir);
+        }
         if (inline_status != IR_OPT_OK){
             stage = NOLL_STAGE_IR_OPTIMIZE;
             status = NOLL_DRIVER_OUT_OF_MEMORY;
@@ -410,7 +416,7 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
         }
     }
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=PREIROPT t=%.3f\n", noll_profile_now());
-    if (options->optimize){
+    if (opt_level >= 1){
         IrOptOptions opt_options = ir_opt_default_options();
         IrOptStatus opt_status = ir_optimize_module(ir, &opt_options, &optimized);
         if (opt_status == IR_OPT_OUT_OF_MEMORY){
@@ -476,9 +482,12 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     }
     {
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=MIRVALIDATE t=%.3f\n", noll_profile_now());
-        MirSsaStatus ssa_status = mir_ssa_build(mir);
-        if (ssa_status == MIR_SSA_OK)
-            ssa_status = mir_ssa_eliminate_phis(mir);
+        MirSsaStatus ssa_status = MIR_SSA_OK;
+        if (opt_level >= 2){
+            ssa_status = mir_ssa_build(mir);
+            if (ssa_status == MIR_SSA_OK)
+                ssa_status = mir_ssa_eliminate_phis(mir);
+        }
         if (ssa_status != MIR_SSA_OK){
             stage = NOLL_STAGE_MIR_VALIDATE;
             status = ssa_status == MIR_SSA_OUT_OF_MEMORY ? NOLL_DRIVER_OUT_OF_MEMORY : NOLL_DRIVER_MIR_VALIDATE_FAILED;
@@ -488,14 +497,17 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
     }
     {
     if (getenv("NOLL_PROFILE")) fprintf(stderr, "driver stage=SSA t=%.3f\n", noll_profile_now());
-        MirRewriteStatus promote_status = mir_promote_locals(mir);
+        MirRewriteStatus promote_status = MIR_REWRITE_OK;
+        if (opt_level >= 2)
+            promote_status = mir_promote_locals(mir);
         if (promote_status != MIR_REWRITE_OK){
             stage = NOLL_STAGE_MIR_VALIDATE;
             status = NOLL_DRIVER_MIR_VALIDATE_FAILED;
             set_diag(diagnostic, stage, status, mir_rewrite_status_string(promote_status), 0, 0);
             goto done;
         }
-        mir_promote_fields(mir);
+        if (opt_level >= 2)
+            mir_promote_fields(mir);
         MirValidateStatus validate_status = mir_validate(mir);
         if (validate_status != MIR_VALID_OK){
             stage = NOLL_STAGE_MIR_VALIDATE;
@@ -504,7 +516,8 @@ NollDriverStatus noll_driver_compile(const NollDriverOptions *options, NollDrive
             goto done;
         }
     }
-    mir_analyze_nonneg(mir);
+    if (opt_level >= 2)
+        mir_analyze_nonneg(mir);
     {
         size_t count = 0;
         for (int i = 0; i < 10; i++){
@@ -910,6 +923,10 @@ static void print_usage(FILE *stream){
         "  -c                    compile only (produce an object file)\n"
         "  -o <file>             output path\n"
         "  -O, --optimize        optimize IR (default)\n"
+        "  -O0                   no optimization passes\n"
+        "  -O1                   IR optimization only\n"
+        "  -O2                   full pipeline (default)\n"
+        "  -O3                   -O2 with a larger inline budget\n"
         "  --no-optimize         disable IR optimization\n"
         "  --object-only         same as -c\n"
         "  --dump-mir <file>     dump MIR to a file\n"
@@ -962,6 +979,7 @@ int noll_driver_main(int argc, char **argv){
     NollDriverOptions options;
     memset(&options, 0, sizeof(options));
     options.optimize = 1;
+    options.opt_level = 2;
     options.executable_path = argc > 0 ? argv[0] : NULL;
     const char *input = NULL;
     for (int i = 1; i < argc; i++){
@@ -978,8 +996,14 @@ int noll_driver_main(int argc, char **argv){
             options.object_only = 1;
         } else if (strcmp(arg, "-O") == 0 || strcmp(arg, "--optimize") == 0){
             options.optimize = 1;
+            options.opt_level = 2;
         } else if (strcmp(arg, "--no-optimize") == 0){
             options.optimize = 0;
+            options.opt_level = 0;
+        } else if (strcmp(arg, "-O0") == 0 || strcmp(arg, "-O1") == 0 ||
+                   strcmp(arg, "-O2") == 0 || strcmp(arg, "-O3") == 0){
+            options.opt_level = arg[2] - '0';
+            options.optimize = options.opt_level > 0;
         } else if (strcmp(arg, "-o") == 0){
             if (i + 1 >= argc){
                 fprintf(stderr, "noll: error: option -o requires an argument\n");

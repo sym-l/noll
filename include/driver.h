@@ -58,6 +58,10 @@ typedef enum {
 } NollDriverStatus;
 typedef struct {
     int optimize;
+    /* 0=none, 1=IR opt only, 2=full pipeline (default when
+     * optimize is set), 3=full with a larger inline budget.
+     * Zero means "derive from optimize" for API compatibility. */
+    int opt_level;
     int object_only;
     const char *input_path;
     const char *output_path;
