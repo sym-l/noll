@@ -18,6 +18,7 @@ typedef struct {
     int dead_code;
     int unreachable_code;
     int algebraic;
+    int tail_call;
 } IrOptOptions;
 IrOptOptions ir_opt_default_options(void);
 IrOptStatus ir_optimize_module(const IrModule *input, const IrOptOptions *options, IrModule **result);

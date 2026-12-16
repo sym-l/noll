@@ -970,6 +970,186 @@ static IrOptStatus dead_pass(IrFunction *function){
     free(ids);
     return status;
 }
+/* Self-tail-call elimination: a direct call to the enclosing
+ * function whose result is returned immediately becomes stores
+ * to the parameter variables plus a jump to a fresh entry label,
+ * turning bounded-stack recursion into a loop. Only scalar,
+ * capture-free, top-level functions participate; argument temps
+ * are computed before the call, so the stores are parallel-safe. */
+static IrOptStatus tail_call_pass(IrFunction *function){
+    if (function->capture_count || function->lexical_parent_id > 0 || function->return_is_aggregate)
+        return IR_OPT_OK;
+    /* ir_lower leaves scalar parameter sizes at zero and records
+     * byte sizes only for aggregate parameters. */
+    if (function->parameter_sizes){
+        for (size_t i = 0; i < function->parameter_count; i++){
+            if (function->parameter_sizes[i] != 0)
+                return IR_OPT_OK;
+        }
+    }
+    for (size_t i = 0; i < function->instruction_count; i++){
+        const IrInstruction *instruction = &function->instructions[i];
+        if (instruction->op != IR_DECLARE || !instruction->array_length)
+            continue;
+        for (size_t pi = 0; pi < function->parameter_count; pi++){
+            if (function->parameter_ids && function->parameter_ids[pi] == instruction->variable_id)
+                return IR_OPT_OK;
+        }
+    }
+    int max_label = -1;
+    for (size_t i = 0; i < function->instruction_count; i++){
+        if (function->instructions[i].op == IR_LABEL && function->instructions[i].label > max_label)
+            max_label = function->instructions[i].label;
+    }
+    typedef struct { size_t call_index; size_t span; } TailSite;
+    TailSite *sites = NULL;
+    size_t site_count = 0;
+    size_t site_capacity = 0;
+    for (size_t i = 0; i + 1 < function->instruction_count; i++){
+        const IrInstruction *call = &function->instructions[i];
+        if (call->op != IR_CALL || call->function_id != function->id)
+            continue;
+        if (call->argument_count != function->parameter_count || !function->parameter_ids)
+            continue;
+        size_t span = 0;
+        const IrInstruction *next = &function->instructions[i + 1];
+        if (next->op == IR_RETURN && next->source1 == call->destination){
+            span = 2;
+        } else if (next->op == IR_MOV && next->source1 == call->destination && next->destination == 0 &&
+                   i + 2 < function->instruction_count &&
+                   function->instructions[i + 2].op == IR_RETURN &&
+                   function->instructions[i + 2].source1 == next->destination){
+            span = 3;
+        }
+        if (!span)
+            continue;
+        if (site_count == site_capacity){
+            size_t next_cap = site_capacity ? site_capacity * 2 : 8;
+            TailSite *grown = realloc(sites, next_cap * sizeof(*grown));
+            if (!grown){
+                free(sites);
+                return IR_OPT_OUT_OF_MEMORY;
+            }
+            sites = grown;
+            site_capacity = next_cap;
+        }
+        sites[site_count].call_index = i;
+        sites[site_count].span = span;
+        site_count++;
+    }
+    if (!site_count){
+        free(sites);
+        return IR_OPT_OK;
+    }
+    int entry_label = max_label + 1;
+    IrInstruction *grown = realloc(function->instructions,
+        (function->instruction_count + 1) * sizeof(*grown));
+    if (!grown){
+        free(sites);
+        return IR_OPT_OUT_OF_MEMORY;
+    }
+    function->instructions = grown;
+    /* The validator requires the result-slot constant first;
+     * the entry label goes right after those initializations. */
+    size_t insert_at = 0;
+    while (insert_at < function->instruction_count &&
+           function->instructions[insert_at].op == IR_CONST &&
+           function->instructions[insert_at].destination == 0)
+        insert_at++;
+    memmove(&function->instructions[insert_at + 1], &function->instructions[insert_at],
+            (function->instruction_count - insert_at) * sizeof(*function->instructions));
+    memset(&function->instructions[insert_at], 0, sizeof(function->instructions[insert_at]));
+    function->instructions[insert_at].op = IR_LABEL;
+    function->instructions[insert_at].destination = -1;
+    function->instructions[insert_at].source1 = -1;
+    function->instructions[insert_at].source2 = -1;
+    function->instructions[insert_at].label = entry_label;
+    function->instructions[insert_at].variable_id = -1;
+    function->instructions[insert_at].function_id = -1;
+    function->instruction_count++;
+    for (size_t si = site_count; si > 0; si--){
+        size_t call_index = sites[si - 1].call_index + 1;
+        size_t span = sites[si - 1].span;
+        IrInstruction *call = &function->instructions[call_index];
+        size_t param_count = function->parameter_count;
+        size_t replacement_count = param_count + 1;
+        int *arguments = malloc(param_count * sizeof(*arguments));
+        int *arg_is_int = malloc((param_count ? param_count : 1) * sizeof(*arg_is_int));
+        int *arg_is_bool = malloc((param_count ? param_count : 1) * sizeof(*arg_is_bool));
+        if (!arguments || !arg_is_int || !arg_is_bool){
+            free(arguments);
+            free(arg_is_int);
+            free(arg_is_bool);
+            free(sites);
+            return IR_OPT_OUT_OF_MEMORY;
+        }
+        for (size_t pi = 0; pi < param_count; pi++){
+            arguments[pi] = call->arguments[pi];
+            int kind = function->parameter_kinds ? function->parameter_kinds[pi] : 0;
+            arg_is_int[pi] = kind == 1;
+            arg_is_bool[pi] = kind == 2;
+            if (!function->parameter_kinds){
+                for (size_t j = 0; j < function->instruction_count; j++){
+                    const IrInstruction *candidate = &function->instructions[j];
+                    if (candidate->op == IR_LOAD && candidate->variable_id == function->parameter_ids[pi]){
+                        arg_is_int[pi] = candidate->is_int;
+                        arg_is_bool[pi] = candidate->is_bool;
+                        break;
+                    }
+                }
+            }
+        }
+        size_t old_count = function->instruction_count;
+        size_t new_count = old_count - span + replacement_count;
+        IrInstruction *resized = realloc(function->instructions, new_count * sizeof(*resized));
+        if (!resized){
+            free(arguments);
+            free(arg_is_int);
+            free(arg_is_bool);
+            free(sites);
+            return IR_OPT_OUT_OF_MEMORY;
+        }
+        function->instructions = resized;
+        for (size_t k = call_index; k < call_index + span; k++){
+            free(function->instructions[k].name);
+            free(function->instructions[k].arguments);
+            free(function->instructions[k].argument_sizes);
+            free(function->instructions[k].argument_classes);
+        }
+        memmove(&function->instructions[call_index + replacement_count],
+                &function->instructions[call_index + span],
+                (old_count - call_index - span) * sizeof(*function->instructions));
+        for (size_t pi = 0; pi < param_count; pi++){
+            IrInstruction *store = &function->instructions[call_index + pi];
+            memset(store, 0, sizeof(*store));
+            store->op = IR_STORE;
+            store->destination = -1;
+            store->source1 = arguments[pi];
+            store->source2 = -1;
+            store->label = -1;
+            store->variable_id = function->parameter_ids[pi];
+            store->function_id = -1;
+            store->is_int = arg_is_int[pi];
+            store->is_bool = arg_is_bool[pi];
+            store->name = function->parameters && function->parameters[pi] ? copy_string(function->parameters[pi]) : NULL;
+        }
+        IrInstruction *jump = &function->instructions[call_index + param_count];
+        memset(jump, 0, sizeof(*jump));
+        jump->op = IR_JUMP;
+        jump->destination = -1;
+        jump->source1 = -1;
+        jump->source2 = -1;
+        jump->label = entry_label;
+        jump->variable_id = -1;
+        jump->function_id = -1;
+        function->instruction_count = new_count;
+        free(arguments);
+        free(arg_is_int);
+        free(arg_is_bool);
+    }
+    free(sites);
+    return IR_OPT_OK;
+}
 static double ir_profile_now(void){
     struct timespec ts;
     timespec_get(&ts, TIME_UTC);
@@ -986,6 +1166,11 @@ static void ir_profile_pass(const char *name, double started, const IrFunction *
 #define IR_PROFILE_BEGIN() double profile_started_ = ir_profile_now()
 #define IR_PROFILE_END(name) ir_profile_pass(name, profile_started_, function)
 static IrOptStatus optimize_function_inplace(IrFunction *function, const IrOptOptions *options){
+    if (options->tail_call){
+        IrOptStatus status = tail_call_pass(function);
+        if (status != IR_OPT_OK)
+            return status;
+    }
     if (options->unreachable_code){
         IR_PROFILE_BEGIN();
         IrOptStatus status = unreachable_pass(function);
@@ -1039,6 +1224,7 @@ IrOptOptions ir_opt_default_options(void){
     options.dead_code = 1;
     options.unreachable_code = 1;
     options.algebraic = 1;
+    options.tail_call = 1;
     return options;
 }
 
