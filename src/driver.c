@@ -1011,23 +1011,22 @@ int noll_driver_main(int argc, char **argv){
             fprintf(stderr, "noll: error: cannot read '%s'\n", fmt_path);
             return 2;
         }
-        FILE *fmt_out = fopen(fmt_path, "wb");
-        if (!fmt_out){
-            fprintf(stderr, "noll: error: cannot write '%s'\n", fmt_path);
-            free(fmt_source);
-            return 2;
-        }
         Lexer fmt_lexer;
         Parser fmt_parser;
         lexer_init(&fmt_lexer, fmt_source);
         parser_init(&fmt_parser, &fmt_lexer);
-        fmt_parser.base_dir = NULL;
+        parser_use_base_dir(&fmt_parser, fmt_path);
         Stmt **fmt_items = NULL;
         size_t fmt_count = 0;
-        int fmt_rc = parser_parse_statement_into(&fmt_parser, &fmt_items, &fmt_count);
+        int fmt_rc = parser_parse_statement_into_keep_imports(&fmt_parser, &fmt_items, &fmt_count);
         if (fmt_rc < 0){
             fprintf(stderr, "noll: error: %s\n", fmt_parser.error_message ? fmt_parser.error_message : "parse error");
-            fclose(fmt_out);
+            free(fmt_source);
+            return 2;
+        }
+        FILE *fmt_out = fopen(fmt_path, "wb");
+        if (!fmt_out){
+            fprintf(stderr, "noll: error: cannot write '%s'\n", fmt_path);
             free(fmt_source);
             return 2;
         }
