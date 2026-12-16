@@ -221,7 +221,8 @@ static void test_empty_and_large_frames(void){
     X86MachineModule *machine = select_from_mir(mir, &pool);
     assert(x86_frame_apply(machine) == X86_FRAME_OK);
     assert(x86_frame_validate(machine) == X86_FRAME_OK);
-    assert(machine->functions[0].frame->total_size % 16 == 8);
+    assert(machine->functions[0].frame->omit_frame_pointer == 1);
+    assert(machine->functions[0].frame->total_size == 0);
     x86_machine_free(machine);
     mir_module_free(mir);
     char source[65536];
