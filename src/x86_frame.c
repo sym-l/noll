@@ -356,6 +356,37 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
         return X86_FRAME_OVERFLOW;
     }
     function->frame = frame;
+    if (!function->capture_count){
+        int omit = 1;
+        for (size_t p = 0; p < function->parameter_count && omit; p++){
+            const X86Operand *operand = &function->parameters[p].location;
+            if (operand->kind == X86_OPERAND_MEMORY && operand->base == X86_RBP)
+                omit = 0;
+        }
+        for (size_t b = 0; b < function->block_count && omit; b++){
+            const X86BasicBlock *block = &function->blocks[b];
+            for (size_t i = 0; i < block->instruction_count && omit; i++){
+                const X86Instruction *instruction = &block->instructions[i];
+                if (instruction->op == X86_CALL)
+                    omit = 0;
+                for (size_t o = 0; o < instruction->operand_count && o < 3 && omit; o++){
+                    const X86Operand *operand = &instruction->operands[o];
+                    if (operand->kind == X86_OPERAND_MEMORY && operand->base == X86_RBP)
+                        omit = 0;
+                }
+                for (size_t a = 0; a < instruction->argument_count && omit; a++){
+                    const X86Operand *operand = &instruction->arguments[a];
+                    if (operand->kind == X86_OPERAND_MEMORY && operand->base == X86_RBP)
+                        omit = 0;
+                }
+            }
+        }
+        if (omit){
+            frame->omit_frame_pointer = 1;
+            frame->local_size = 0;
+            frame->total_size = (int64_t)saved_count * 8;
+        }
+    }
     for (size_t p = 0; p < function->parameter_count && status == X86_FRAME_OK; p++){
         X86Operand *operand = &function->parameters[p].location;
         if (operand->kind == X86_OPERAND_MEMORY && operand->slot_kind != X86_SLOT_NONE){
@@ -395,7 +426,7 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
         }
         if (status != X86_FRAME_OK || !ret_count)
             continue;
-        size_t epilogue_count = saved_count + 1 + (frame->local_size > 0 ? 1 : 0);
+        size_t epilogue_count = saved_count + (frame->omit_frame_pointer ? 0 : 1) + (frame->local_size > 0 ? 1 : 0);
         if (ret_count > SIZE_MAX / epilogue_count){
             status = X86_FRAME_OVERFLOW;
             break;
@@ -417,7 +448,8 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
                     next[out_index++] = frame_imm_instruction(X86_ADD, frame->local_size);
                 for (size_t s = saved_count; s > 0; s--)
                     next[out_index++] = frame_instruction(X86_POP, frame->saved_registers[s - 1]);
-                next[out_index++] = frame_instruction(X86_POP, X86_RBP);
+                if (!frame->omit_frame_pointer)
+                    next[out_index++] = frame_instruction(X86_POP, X86_RBP);
             }
             next[out_index++] = block->instructions[i];
         }
@@ -427,7 +459,7 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
     }
     if (status == X86_FRAME_OK && function->block_count){
         X86BasicBlock *block = &function->blocks[0];
-        size_t prologue_count = 2 + saved_count + (frame->local_size > 0 ? 1 : 0);
+        size_t prologue_count = (frame->omit_frame_pointer ? saved_count : 2 + saved_count + (frame->local_size > 0 ? 1 : 0));
         size_t new_count = block->instruction_count + prologue_count;
         if (new_count < block->instruction_count || new_count > SIZE_MAX / sizeof(*block->instructions))
             return X86_FRAME_OVERFLOW;
@@ -435,6 +467,7 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
         if (!next)
             return X86_FRAME_OUT_OF_MEMORY;
         size_t out_index = 0;
+        if (!frame->omit_frame_pointer){
         next[out_index++] = frame_instruction(X86_PUSH, X86_RBP);
         {
             X86Instruction mov = frame_instruction(X86_MOV, (X86Reg)-1);
@@ -448,6 +481,7 @@ static X86FrameStatus apply_function(X86MachineFunction *function){
             mov.operands[1].value_kind = MIR_VALUE_INT;
             mov.operand_count = 2;
             next[out_index++] = mov;
+        }
         }
         for (size_t s = 0; s < saved_count; s++)
             next[out_index++] = frame_instruction(X86_PUSH, frame->saved_registers[s]);
@@ -500,10 +534,15 @@ X86FrameStatus x86_frame_validate(const X86MachineModule *module){
             return X86_FRAME_INVALID_FRAME;
         if (frame->static_link_offset != -(int64_t)(frame->saved_count + 1) * 8)
             return X86_FRAME_INVALID_FRAME;
-        if (frame->local_size < 0 || frame->total_size < 0 || frame->total_size % 16 != 8)
-            return X86_FRAME_INVALID_FRAME;
-        if (frame->total_size != frame->local_size + (int64_t)(frame->saved_count + 1) * 8)
-            return X86_FRAME_INVALID_FRAME;
+        if (frame->omit_frame_pointer){
+            if (frame->local_size != 0 || frame->total_size != (int64_t)frame->saved_count * 8)
+                return X86_FRAME_INVALID_FRAME;
+        } else {
+            if (frame->local_size < 0 || frame->total_size < 0 || frame->total_size % 16 != 8)
+                return X86_FRAME_INVALID_FRAME;
+            if (frame->total_size != frame->local_size + (int64_t)(frame->saved_count + 1) * 8)
+                return X86_FRAME_INVALID_FRAME;
+        }
         int64_t saved_boundary = -(int64_t)(frame->saved_count + 1) * 8;
         for (size_t i = 0; i < frame->slot_count; i++){
             const X86StackSlot *slot = &frame->slots[i];
@@ -533,20 +572,24 @@ X86FrameStatus x86_frame_validate(const X86MachineModule *module){
         if (!function->block_count || !function->blocks)
             return X86_FRAME_INVALID_FRAME;
         const X86BasicBlock *entry = &function->blocks[0];
-        size_t expected_prologue = 2 + frame->saved_count + (frame->local_size > 0 ? 1 : 0);
+        size_t expected_prologue = frame->omit_frame_pointer ? frame->saved_count
+            : 2 + frame->saved_count + (frame->local_size > 0 ? 1 : 0);
         if (entry->instruction_count < expected_prologue)
             return X86_FRAME_INVALID_FRAME;
-        if (entry->instructions[0].op != X86_PUSH || !reg_operand_is(&entry->instructions[0], X86_RBP))
-            return X86_FRAME_INVALID_FRAME;
-        if (entry->instructions[1].op != X86_MOV || entry->instructions[1].operand_count != 2 ||
-            entry->instructions[1].operands[0].reg != X86_RBP || entry->instructions[1].operands[1].reg != X86_RSP)
-            return X86_FRAME_INVALID_FRAME;
+        size_t prologue_base = frame->omit_frame_pointer ? 0 : 2;
+        if (!frame->omit_frame_pointer){
+            if (entry->instructions[0].op != X86_PUSH || !reg_operand_is(&entry->instructions[0], X86_RBP))
+                return X86_FRAME_INVALID_FRAME;
+            if (entry->instructions[1].op != X86_MOV || entry->instructions[1].operand_count != 2 ||
+                entry->instructions[1].operands[0].reg != X86_RBP || entry->instructions[1].operands[1].reg != X86_RSP)
+                return X86_FRAME_INVALID_FRAME;
+        }
         for (size_t s = 0; s < frame->saved_count; s++){
-            const X86Instruction *push = &entry->instructions[2 + s];
+            const X86Instruction *push = &entry->instructions[prologue_base + s];
             if (push->op != X86_PUSH || !reg_operand_is(push, frame->saved_registers[s]))
                 return X86_FRAME_INVALID_FRAME;
         }
-        if (frame->local_size > 0){
+        if (!frame->omit_frame_pointer && frame->local_size > 0){
             const X86Instruction *sub = &entry->instructions[2 + frame->saved_count];
             if (sub->op != X86_SUB || sub->operand_count != 2 || sub->operands[0].reg != X86_RSP ||
                 sub->operands[1].kind != X86_OPERAND_IMMEDIATE || sub->operands[1].immediate != frame->local_size)
@@ -559,7 +602,7 @@ X86FrameStatus x86_frame_validate(const X86MachineModule *module){
                 const X86Instruction *instruction = &block->instructions[i];
                 if (instruction->op == X86_RET){
                     has_ret = 1;
-                    size_t epilogue_count = frame->saved_count + 1 + (frame->local_size > 0 ? 1 : 0);
+                    size_t epilogue_count = frame->saved_count + (frame->omit_frame_pointer ? 0 : 1) + (frame->local_size > 0 ? 1 : 0);
                     if (i < epilogue_count)
                         return X86_FRAME_INVALID_FRAME;
                     size_t base = i - epilogue_count;
@@ -575,9 +618,11 @@ X86FrameStatus x86_frame_validate(const X86MachineModule *module){
                         if (pop->op != X86_POP || !reg_operand_is(pop, frame->saved_registers[s - 1]))
                             return X86_FRAME_INVALID_FRAME;
                     }
-                    const X86Instruction *pop_rbp = &block->instructions[cursor++];
-                    if (pop_rbp->op != X86_POP || !reg_operand_is(pop_rbp, X86_RBP))
-                        return X86_FRAME_INVALID_FRAME;
+                    if (!frame->omit_frame_pointer){
+                        const X86Instruction *pop_rbp = &block->instructions[cursor++];
+                        if (pop_rbp->op != X86_POP || !reg_operand_is(pop_rbp, X86_RBP))
+                            return X86_FRAME_INVALID_FRAME;
+                    }
                 }
                 for (size_t o = 0; o < instruction->operand_count && o < 3; o++){
                     const X86Operand *operand = &instruction->operands[o];

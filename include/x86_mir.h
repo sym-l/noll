@@ -172,6 +172,9 @@ typedef struct X86StackFrame {
     size_t saved_count;
     int stack_alignment;
     int64_t static_link_offset;
+    /* Leaf functions with no slots, no calls and no RBP-relative
+     * operands skip the frame-pointer setup entirely. */
+    int omit_frame_pointer;
 } X86StackFrame;
 typedef struct {
     char *name;

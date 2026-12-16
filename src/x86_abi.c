@@ -1542,7 +1542,7 @@ X86AbiStatus x86_abi_apply(X86MachineModule *module){
         X86AbiStatus status = build_entry_moves(module, function, &entry_moves);
         if (status == X86_ABI_OK && entry_moves.count && function->block_count){
             X86BasicBlock *block = &function->blocks[0];
-            size_t prologue = 2 + function->frame->saved_count + (function->frame->local_size > 0 ? 1 : 0);
+            size_t prologue = function->frame->omit_frame_pointer ? function->frame->saved_count : 2 + function->frame->saved_count + (function->frame->local_size > 0 ? 1 : 0);
             if (prologue > block->instruction_count)
                 status = X86_ABI_INVALID_MIR;
             else {
@@ -1606,7 +1606,7 @@ X86AbiStatus x86_abi_validate(const X86MachineModule *module){
             call_preserved_free(&call_preserved);
             return status;
         }
-        size_t prologue = 2 + function->frame->saved_count + (function->frame->local_size > 0 ? 1 : 0);
+        size_t prologue = function->frame->omit_frame_pointer ? function->frame->saved_count : 2 + function->frame->saved_count + (function->frame->local_size > 0 ? 1 : 0);
         const X86BasicBlock *entry_block = &function->blocks[0];
         if (entry_block->instruction_count < prologue + entry_moves.count){
             list_free(&entry_moves);
