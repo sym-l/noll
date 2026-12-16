@@ -1,0 +1,20 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build noll
+        run: |
+          cc -O2 -o nob nob.c
+          ./nob
+      - name: Run tests
+        run: ./nob -t
+      - name: Verify CLI identity
+        run: |
+          ./build/noll --version
+          ./build/noll --help | head -5
+          ./build/noll examples/fibonacci.noll -o /tmp/noll_example && /tmp/noll_example
