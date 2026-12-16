@@ -760,7 +760,8 @@ static void test_formatter_roundtrip(void){
     snprintf(cmd, sizeof(cmd), "%s %s -o %s", compiler, src_path, exe_path);
     assert(run_command(cmd) == 0);
     int status = system(exe_path);
-    assert(status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    /* 1 + 2 * 3 = 7 > 3, so the formatted program returns 1. */
+    assert(status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 1);
     /* Idempotent: formatting again changes nothing. */
     char *first = read_text_file(src_path);
     assert(first != NULL);
