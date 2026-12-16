@@ -603,6 +603,23 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, NollTypeRe
             *out_type = scalar_ref(NOLL_TYPE_VOID);
             return TYPECHECK_OK;
         }
+        if (strcmp(name, "panic") == 0){
+            if (count != 1){
+                diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_BOOL), scalar_ref(NOLL_TYPE_INVALID));
+                return TYPECHECK_WRONG_ARGUMENT_COUNT;
+            }
+            NollTypeRef arg = invalid_ref();
+            int literal = 0;
+            TypecheckStatus status = check_expr(checker, expr->as.call.arguments[0], &arg, &literal);
+            if (status != TYPECHECK_OK)
+                return status;
+            if (arg.kind != NOLL_TYPE_REF_SCALAR){
+                diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, scalar_ref(NOLL_TYPE_BOOL), arg);
+                return TYPECHECK_TYPE_MISMATCH;
+            }
+            *out_type = scalar_ref(NOLL_TYPE_BOOL);
+            return TYPECHECK_OK;
+        }
         size_t expected = strcmp(name, "input") == 0 ? 0 :
                           strcmp(name, "pow") == 0 ? 2 : 1;
         if (count != expected){

@@ -40,5 +40,8 @@ Stmt *parser_parse_statement(Parser *parser);
  * nesting them in a block. Returns 1 on progress, 0 at EOF,
  * -1 on error. */
 int parser_parse_statement_into(Parser *parser, Stmt ***items, size_t *count);
+/* Like parser_parse_statement_into but keeps import blocks
+ * intact (for the formatter, which must print the directive). */
+int parser_parse_statement_into_keep_imports(Parser *parser, Stmt ***items, size_t *count);
 
 #endif
