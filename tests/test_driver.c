@@ -704,8 +704,29 @@ static void test_diagnostics(void){
     assert(run_command(cmd) != 0);
     assert(file_contains(err_path, "link"));
 }
+static void test_opt_levels(void){
+    const char *compiler = find_compiler();
+    assert(compiler != NULL);
+    static const char *levels[] = {"-O0", "-O1", "-O2", "-O3", "--no-optimize", "--optimize"};
+    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); i++){
+        char src_path[512];
+        char exe_path[1024];
+        char out_path[512];
+        char cmd[4096];
+        tmp_path(src_path, sizeof(src_path), "noll_driver_optlevel.noll");
+        snprintf(exe_path, sizeof(exe_path), "%s.exe", src_path);
+        tmp_path(out_path, sizeof(out_path), "noll_driver_out.txt");
+        write_text(src_path, "{ fn down(n: i64, acc: i64) -> i64 { if (n <= 0) { return acc; } return down(n - 1, acc + n); } to_f64(down(100, 0)) }");
+        snprintf(cmd, sizeof(cmd), "%s %s %s -o %s", compiler, levels[i], src_path, exe_path);
+        assert(run_command(cmd) == 0);
+        snprintf(cmd, sizeof(cmd), "%s > %s", exe_path, out_path);
+        assert(run_command(cmd) == 0);
+        assert(read_double_output(out_path) == 5050);
+    }
+}
 int main(void){
     test_help_version_and_invalid();
+    test_opt_levels();
     test_compile_and_run();
     test_c_interop();
     test_aggregate_interop();
