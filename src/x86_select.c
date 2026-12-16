@@ -1344,6 +1344,22 @@ static X86SelectStatus select_instruction(const MirAllocatedFunction *function, 
     case MIR_ALLOC_MOV:
         return emit_mov(out_block, input, input->destination.value_kind != MIR_VALUE_FLOAT ? X86_MOV : X86_MOVSD, destination, source1);
     case MIR_ALLOC_RELOAD: {
+        if (input->return_memory == 1){
+            X86Instruction instruction = make_instruction(X86_MOV, input);
+            instruction.operands[0] = destination;
+            instruction.operands[1] = imm_operand(input->int_value);
+            instruction.operand_count = 2;
+            instruction.width_bits = 64;
+            return emit(out_block, &instruction);
+        }
+        if (input->return_memory == 2){
+            X86Instruction instruction = make_instruction(X86_MOVSD, input);
+            instruction.operands[0] = destination;
+            instruction.operands[1] = float_operand(input->float_value);
+            instruction.operand_count = 2;
+            instruction.width_bits = 128;
+            return emit(out_block, &instruction);
+        }
         X86Operand memory = mem_operand(X86_SLOT_SPILL, input->source1.spill_slot, destination.width_bits, destination.value_kind, NULL);
         if (!memory.symbol && input->source1.spill_slot >= 0 && 0)
             return X86_SELECT_OUT_OF_MEMORY;

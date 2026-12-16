@@ -288,6 +288,37 @@ typedef struct {
     int spill_slot;
     MirValueKind kind;
 } SourceTemp;
+/* Single-definition constant lookup for rematerializing reloads:
+ * a spilled const vreg reloads as an immediate materialization
+ * into the same temp a slot reload would use, so temporary
+ * demand is identical to ordinary spill reloads. The spill slot
+ * store at the definition is kept, so this is a pure lowering
+ * choice at reload sites. */
+static int find_const_def(const MirFunction *function, int vreg, int *is_float, int64_t *ival, double *fval){
+    int found = 0;
+    for (size_t b = 0; b < function->block_count; b++){
+        const MirBasicBlock *block = &function->blocks[b];
+        for (size_t i = 0; i < block->instruction_count; i++){
+            const MirInstruction *instruction = &block->instructions[i];
+            if (instruction->destination != vreg)
+                continue;
+            if (found)
+                return 0;
+            if (instruction->op == MIR_CONST_INT){
+                *is_float = 0;
+                *ival = instruction->int_value;
+                found = 1;
+            } else if (instruction->op == MIR_CONST_FLOAT){
+                *is_float = 1;
+                *fval = instruction->float_value;
+                found = 1;
+            } else {
+                return 0;
+            }
+        }
+    }
+    return found;
+}
 static MirRewriteStatus rewrite_function(const MirFunction *function, const MirFunctionLiveness *live, const MirFunctionAllocation *allocation, const MirRegisterPool *pool, MirAllocatedFunction *out){
     memset(out, 0, sizeof(*out));
     out->id = function->id;
@@ -483,7 +514,26 @@ static MirRewriteStatus rewrite_function(const MirFunction *function, const MirF
                     reload.line = instruction->line;
                     reload.column = instruction->column;
                     reload.destination = operand_register(temps[t].physical, temps[t].vreg, temps[t].kind);
-                    reload.source1 = operand_spill(temps[t].spill_slot, temps[t].vreg, temps[t].kind);
+                    {
+                        int remat_float = 0;
+                        int64_t remat_ival = 0;
+                        double remat_fval = 0.0;
+                        /* Rematerialization marker: op stays RELOAD
+                         * (validator alignment unchanged); return_memory
+                         * 1/2 flags int/float const in int_value/
+                         * float_value. The spill slot store at the
+                         * definition is retained, so this is a pure
+                         * lowering choice at reload sites with
+                         * identical temp demand. */
+                        if (find_const_def(function, temps[t].vreg, &remat_float, &remat_ival, &remat_fval)){
+                            reload.return_memory = remat_float ? 2 : 1;
+                            reload.int_value = remat_ival;
+                            reload.float_value = remat_fval;
+                            reload.source1 = operand_spill(temps[t].spill_slot, temps[t].vreg, temps[t].kind);
+                        } else {
+                            reload.source1 = operand_spill(temps[t].spill_slot, temps[t].vreg, temps[t].kind);
+                        }
+                    }
                     reload.source2 = operand_none();
                     reload.slot_id = -1;
                     reload.label_id = -1;
@@ -903,6 +953,7 @@ typedef struct {
     int64_t offset;
     int field_vreg;
     MirValueKind kind;
+    int width;
 } FieldSlot;
 typedef struct {
     size_t block;
@@ -942,6 +993,180 @@ static int fp_insert_before(MirBasicBlock *block, size_t index, const MirInstruc
     block->instructions[index] = *instruction;
     block->instruction_count++;
     return 1;
+}
+static int fp_append_block(MirFunction *function, int *next_block_id){
+    MirBasicBlock *grown = realloc(function->blocks, (function->block_count + 1) * sizeof(*grown));
+    if (!grown)
+        return -1;
+    function->blocks = grown;
+    size_t idx = function->block_count++;
+    memset(&function->blocks[idx], 0, sizeof(function->blocks[idx]));
+    function->blocks[idx].id = (*next_block_id)++;
+    function->blocks[idx].reachable = 1;
+    function->blocks[idx].immediate_dominator = -1;
+    return (int)idx;
+}
+static int fp_set_successors(MirBasicBlock *block, const int *ids, size_t count){
+    free(block->successor_ids);
+    block->successor_ids = NULL;
+    block->successor_count = 0;
+    if (!count)
+        return 1;
+    block->successor_ids = malloc(count * sizeof(*block->successor_ids));
+    if (!block->successor_ids)
+        return 0;
+    memcpy(block->successor_ids, ids, count * sizeof(*ids));
+    block->successor_count = count;
+    return 1;
+}
+static int fp_add_predecessor(MirBasicBlock *block, int pred_id){
+    int *grown = realloc(block->predecessor_ids, (block->predecessor_count + 1) * sizeof(*grown));
+    if (!grown)
+        return 0;
+    block->predecessor_ids = grown;
+    block->predecessor_ids[block->predecessor_count++] = pred_id;
+    return 1;
+}
+/* Split block at at_index: the tail moves to a new successor block
+ * A; the original block now ends with BRANCH(clone -> S), JUMP A,
+ * where S contains field store trios then JUMP A. Used to guard
+ * field writebacks so zero-trip loops never dereference. */
+static int fp_split_block(MirFunction *function, size_t block_idx, size_t at_index, int clone_vreg,
+                          const FieldSlot *fields, size_t field_count, int pointer_vreg,
+                          int *next_vreg, int *next_block_id){
+    int orig_id = function->blocks[block_idx].id;
+    int orig_succ_count = (int)function->blocks[block_idx].successor_count;
+    int *orig_succs = NULL;
+    if (orig_succ_count > 0){
+        orig_succs = malloc((size_t)orig_succ_count * sizeof(*orig_succs));
+        if (!orig_succs)
+            return -1;
+        memcpy(orig_succs, function->blocks[block_idx].successor_ids, (size_t)orig_succ_count * sizeof(*orig_succs));
+    }
+    int orig_has_return = function->blocks[block_idx].has_return;
+    size_t orig_count = function->blocks[block_idx].instruction_count;
+    if (at_index > orig_count){
+        free(orig_succs);
+        return -1;
+    }
+    int a_idx = fp_append_block(function, next_block_id);
+    if (a_idx < 0){
+        free(orig_succs);
+        return -1;
+    }
+    int s_idx = fp_append_block(function, next_block_id);
+    if (s_idx < 0){
+        free(orig_succs);
+        return -1;
+    }
+    int a_id = function->blocks[a_idx].id;
+    int s_id = function->blocks[s_idx].id;
+    /* A gets the tail. */
+    {
+        MirBasicBlock *a_block = &function->blocks[a_idx];
+        size_t tail_count = orig_count - at_index;
+        a_block->instructions = malloc((tail_count ? tail_count : 1) * sizeof(*a_block->instructions));
+        if (!a_block->instructions){
+            free(orig_succs);
+            return -1;
+        }
+        if (tail_count)
+            memcpy(a_block->instructions, &function->blocks[block_idx].instructions[at_index],
+                   tail_count * sizeof(*a_block->instructions));
+        a_block->instruction_count = tail_count;
+        a_block->has_return = orig_has_return;
+        a_block->immediate_dominator = orig_id;
+        int a_succ[1];
+        (void)a_succ;
+        if (!fp_set_successors(a_block, orig_succs, (size_t)orig_succ_count)){
+            free(orig_succs);
+            return -1;
+        }
+        int a_preds[2];
+        a_preds[0] = orig_id;
+        a_preds[1] = s_id;
+        a_block->predecessor_ids = malloc(2 * sizeof(*a_block->predecessor_ids));
+        if (!a_block->predecessor_ids){
+            free(orig_succs);
+            return -1;
+        }
+        memcpy(a_block->predecessor_ids, a_preds, sizeof(a_preds));
+        a_block->predecessor_count = 2;
+    }
+    /* S gets the store trios + jump to A. */
+    {
+        MirBasicBlock *s_block = &function->blocks[s_idx];
+        for (size_t fq = 0; fq < field_count; fq++){
+            int const_vreg = ++(*next_vreg);
+            int addr_vreg = ++(*next_vreg);
+            MirInstruction cinstr = fp_make_instr(MIR_CONST_INT, const_vreg, -1, -1, MIR_VALUE_INT);
+            cinstr.int_value = fields[fq].offset;
+            MirInstruction addinstr = fp_make_instr(MIR_ADD, addr_vreg, pointer_vreg, const_vreg, MIR_VALUE_INT);
+            MirInstruction storeinstr = fp_make_instr(MIR_STORE_MEM, -1, fields[fq].field_vreg, addr_vreg, fields[fq].kind);
+            if (!fp_insert_before(s_block, s_block->instruction_count, &cinstr) ||
+                !fp_insert_before(s_block, s_block->instruction_count, &addinstr) ||
+                !fp_insert_before(s_block, s_block->instruction_count, &storeinstr)){
+                free(orig_succs);
+                return -1;
+            }
+        }
+        MirInstruction jumpinstr = fp_make_instr(MIR_JUMP, -1, -1, -1, MIR_VALUE_INT);
+        jumpinstr.label_id = a_id;
+        if (!fp_insert_before(s_block, s_block->instruction_count, &jumpinstr)){
+            free(orig_succs);
+            return -1;
+        }
+        int s_succ[1] = {a_id};
+        if (!fp_set_successors(s_block, s_succ, 1)){
+            free(orig_succs);
+            return -1;
+        }
+        s_block->predecessor_ids = malloc(sizeof(*s_block->predecessor_ids));
+        if (!s_block->predecessor_ids){
+            free(orig_succs);
+            return -1;
+        }
+        s_block->predecessor_ids[0] = orig_id;
+        s_block->predecessor_count = 1;
+        s_block->immediate_dominator = orig_id;
+    }
+    /* Original block: truncate at at_index, branch to S, jump A. */
+    {
+        MirBasicBlock *orig_block = &function->blocks[block_idx];
+        orig_block->instruction_count = at_index;
+        MirInstruction branchinstr = fp_make_instr(MIR_BRANCH, -1, clone_vreg, -1, MIR_VALUE_INT);
+        branchinstr.label_id = s_id;
+        MirInstruction jumpinstr = fp_make_instr(MIR_JUMP, -1, -1, -1, MIR_VALUE_INT);
+        jumpinstr.label_id = a_id;
+        if (!fp_insert_before(orig_block, orig_block->instruction_count, &branchinstr) ||
+            !fp_insert_before(orig_block, orig_block->instruction_count, &jumpinstr)){
+            free(orig_succs);
+            return -1;
+        }
+        orig_block->has_return = 0;
+        int orig_succ2[2];
+        orig_succ2[0] = s_id;
+        orig_succ2[1] = a_id;
+        /* Successors were moved to A; A inherits them (set above).
+         * Now point A back at the original block as predecessor
+         * is already recorded; original's succ list becomes S,A. */
+        if (!fp_set_successors(orig_block, orig_succ2, 2)){
+            free(orig_succs);
+            return -1;
+        }
+    }
+    /* Fix predecessor lists of original successors: B -> A. */
+    for (int si = 0; si < orig_succ_count; si++){
+        int succ_idx = fp_block_index(function, orig_succs[si]);
+        if (succ_idx < 0)
+            continue;
+        MirBasicBlock *succ_block = &function->blocks[succ_idx];
+        for (size_t pi = 0; pi < succ_block->predecessor_count; pi++)
+            if (succ_block->predecessor_ids[pi] == orig_id)
+                succ_block->predecessor_ids[pi] = a_id;
+    }
+    free(orig_succs);
+    return 0;
 }
 void mir_promote_fields(MirModule *module){
     if (!module)
@@ -1223,9 +1448,16 @@ void mir_promote_fields(MirModule *module){
                             accesses[access_count].value_vreg = is_store ? instruction->source1 : instruction->destination;
                             access_count++;
                             int field_found0 = 0;
-                            for (size_t fq = 0; fq < field_count; fq++)
-                                if (fields[fq].offset == 0)
+                            int access_width0 = (instruction->int_value == 1 || instruction->int_value == 2) ? 1 : 8;
+                            for (size_t fq = 0; fq < field_count; fq++){
+                                if (fields[fq].offset == 0){
                                     field_found0 = 1;
+                                    if (fields[fq].kind != instruction->kind || fields[fq].width != access_width0)
+                                        abort_loop = 1;
+                                }
+                            }
+                            if (abort_loop)
+                                break;
                             if (!field_found0){
                                 if (field_count == field_capacity){
                                     size_t next = field_capacity ? field_capacity * 2 : 8;
@@ -1323,9 +1555,16 @@ void mir_promote_fields(MirModule *module){
                         accesses[access_count].value_vreg = is_store ? instruction->source1 : instruction->destination;
                         access_count++;
                         int field_found = 0;
-                        for (size_t fq = 0; fq < field_count; fq++)
-                            if (fields[fq].offset == offset)
+                        int access_width = (instruction->int_value == 1 || instruction->int_value == 2) ? 1 : 8;
+                        for (size_t fq = 0; fq < field_count; fq++){
+                            if (fields[fq].offset == offset){
                                 field_found = 1;
+                                if (fields[fq].kind != instruction->kind || fields[fq].width != access_width)
+                                    abort_loop = 1;
+                            }
+                        }
+                        if (abort_loop)
+                            break;
                         if (!field_found){
                             if (field_count == field_capacity){
                                 size_t next = field_capacity ? field_capacity * 2 : 8;
@@ -1337,6 +1576,7 @@ void mir_promote_fields(MirModule *module){
                             fields[field_count].offset = offset;
                             fields[field_count].field_vreg = -1;
                             fields[field_count].kind = instruction->kind;
+                            fields[field_count].width = access_width;
                             field_count++;
                         }
                     }
@@ -1346,6 +1586,19 @@ void mir_promote_fields(MirModule *module){
                     free(fields);
                     free(in_loop);
                     continue;
+                }
+                /* Overlapping fields (unions, sub-word accesses
+                 * into wider fields) would need byte-level
+                 * coherence between field registers: reject. */
+                for (size_t fa = 0; fa < field_count && !abort_loop; fa++){
+                    for (size_t fb = fa + 1; fb < field_count; fb++){
+                        int64_t a0 = fields[fa].offset;
+                        int64_t a1 = a0 + fields[fa].width;
+                        int64_t b0 = fields[fb].offset;
+                        int64_t b1 = b0 + fields[fb].width;
+                        if (a0 < b1 && b0 < a1)
+                            abort_loop = 1;
+                    }
                 }
                 /* Pointer must not be redefined in the loop, and
                  * exit blocks must be reachable only from the loop
@@ -1420,31 +1673,144 @@ void mir_promote_fields(MirModule *module){
                     free(in_loop);
                     continue;
                 }
+                /* Header-shape check for the load guard: header
+                 * must end with CMP + BRANCH on the cmp result,
+                 * cmp operands defined outside the loop (or
+                 * parameters), cmp result used only by the branch.
+                 * Without this shape we cannot clone the condition
+                 * into the preheader, so promotion is rejected
+                 * (zero-trip loops must never dereference). */
+                int header_shape_ok = 0;
+                {
+                    const MirBasicBlock *hb = &function->blocks[header];
+                    if (hb->instruction_count >= 2){
+                        const MirInstruction *br = &hb->instructions[hb->instruction_count - 1];
+                        const MirInstruction *cmp = &hb->instructions[hb->instruction_count - 2];
+                        if (br->op == MIR_BRANCH && cmp->op == MIR_CMP &&
+                            cmp->destination >= 0 && cmp->destination == br->source1 &&
+                            cmp->argument_count == 0){
+                            int srcs_ok = 1;
+                            int cmp_srcs[2] = {cmp->source1, cmp->source2};
+                            for (int o = 0; o < 2; o++){
+                                int sv = cmp_srcs[o];
+                                if (sv < 0)
+                                    continue;
+                                int is_param = 0;
+                                for (size_t pi = 0; pi < function->parameter_count; pi++)
+                                    if (function->parameters[pi].vreg == sv)
+                                        is_param = 1;
+                                if (!is_param && (sv > fp_max_vreg || def_block[sv] < 0 || in_loop[def_block[sv]]))
+                                    srcs_ok = 0;
+                            }
+                            size_t cmp_uses = 0;
+                            for (size_t ub = 0; ub < nb; ub++){
+                                const MirBasicBlock *ublock = &function->blocks[ub];
+                                for (size_t ui = 0; ui < ublock->instruction_count; ui++){
+                                    const MirInstruction *u = &ublock->instructions[ui];
+                                    if (u->source1 == cmp->destination || u->source2 == cmp->destination)
+                                        cmp_uses++;
+                                    for (size_t a = 0; a < u->argument_count; a++)
+                                        if (u->arguments[a] == cmp->destination)
+                                            cmp_uses++;
+                                }
+                            }
+                            header_shape_ok = srcs_ok && cmp_uses == 1;
+                        }
+                    }
+                }
+                if (!header_shape_ok){
+                    free(accesses);
+                    free(fields);
+                    free(exits);
+                    free(in_loop);
+                    continue;
+                }
                 /* Allocate field vregs and apply the transform. */
                 {
                     int next_vreg = fp_max_vreg;
                     for (size_t fq = 0; fq < field_count; fq++)
                         fields[fq].field_vreg = ++next_vreg;
-                    MirBasicBlock *pre = &function->blocks[preheader];
-                    size_t insert_at = pre->instruction_count ? pre->instruction_count - 1 : 0;
-                    for (size_t fq = 0; fq < field_count; fq++){
-                        int const_vreg = ++next_vreg;
-                        int addr_vreg = ++next_vreg;
-                        MirInstruction cinstr = fp_make_instr(MIR_CONST_INT, const_vreg, -1, -1, MIR_VALUE_INT);
-                        cinstr.int_value = fields[fq].offset;
-                        MirInstruction addinstr = fp_make_instr(MIR_ADD, addr_vreg, pointer_vreg, const_vreg, MIR_VALUE_INT);
-                        MirInstruction loadinstr = fp_make_instr(MIR_LOAD_MEM, fields[fq].field_vreg, addr_vreg, -1, fields[fq].kind);
-                        if (!fp_insert_before(pre, insert_at, &cinstr) ||
-                            !fp_insert_before(pre, insert_at + 1, &addinstr) ||
-                            !fp_insert_before(pre, insert_at + 2, &loadinstr)){
-                            oom = 1;
-                            break;
+                    int clone_vreg = ++next_vreg;
+                    int next_block_id = 0;
+                    for (size_t b = 0; b < function->block_count; b++)
+                        if (function->blocks[b].id >= next_block_id)
+                            next_block_id = function->blocks[b].id + 1;
+                    /* Guard block G: field loads, then jump header.
+                     * Preheader evaluates a clone of the header
+                     * condition and branches to G only when the
+                     * loop will execute at least once, so zero-trip
+                     * loops never dereference the pointer. */
+                    int g_idx = fp_append_block(function, &next_block_id);
+                    if (g_idx < 0)
+                        oom = 1;
+                    if (!oom){
+                        int g_id = function->blocks[g_idx].id;
+                        int header_id = function->blocks[header].id;
+                        int pre_id = function->blocks[preheader].id;
+                        /* G successor/predecessor wiring. */
+                        {
+                            int g_succ[1] = {header_id};
+                            int g_pred[1] = {pre_id};
+                            function->blocks[g_idx].immediate_dominator = pre_id;
+                            if (!fp_set_successors(&function->blocks[g_idx], g_succ, 1))
+                                oom = 1;
+                            function->blocks[g_idx].predecessor_ids = malloc(sizeof(g_pred));
+                            if (!function->blocks[g_idx].predecessor_ids)
+                                oom = 1;
+                            else {
+                                memcpy(function->blocks[g_idx].predecessor_ids, g_pred, sizeof(g_pred));
+                                function->blocks[g_idx].predecessor_count = 1;
+                            }
+                            if (!oom && !fp_add_predecessor(&function->blocks[header], g_id))
+                                oom = 1;
                         }
-                        insert_at += 3;
+                        /* Field loads into G. */
+                        for (size_t fq = 0; fq < field_count && !oom; fq++){
+                            int const_vreg = ++next_vreg;
+                            int addr_vreg = ++next_vreg;
+                            MirInstruction cinstr = fp_make_instr(MIR_CONST_INT, const_vreg, -1, -1, MIR_VALUE_INT);
+                            cinstr.int_value = fields[fq].offset;
+                            MirInstruction addinstr = fp_make_instr(MIR_ADD, addr_vreg, pointer_vreg, const_vreg, MIR_VALUE_INT);
+                            MirInstruction loadinstr = fp_make_instr(MIR_LOAD_MEM, fields[fq].field_vreg, addr_vreg, -1, fields[fq].kind);
+                            MirBasicBlock *g_block = &function->blocks[g_idx];
+                            if (!fp_insert_before(g_block, g_block->instruction_count, &cinstr) ||
+                                !fp_insert_before(g_block, g_block->instruction_count, &addinstr) ||
+                                !fp_insert_before(g_block, g_block->instruction_count, &loadinstr))
+                                oom = 1;
+                        }
+                        if (!oom){
+                            MirInstruction jumpinstr = fp_make_instr(MIR_JUMP, -1, -1, -1, MIR_VALUE_INT);
+                            jumpinstr.label_id = header_id;
+                            if (!fp_insert_before(&function->blocks[g_idx], function->blocks[g_idx].instruction_count, &jumpinstr))
+                                oom = 1;
+                        }
+                        /* Preheader: clone cmp + branch to G before
+                         * its terminator jump to the header. */
+                        if (!oom){
+                            const MirInstruction *hb = &function->blocks[header].instructions[function->blocks[header].instruction_count - 2];
+                            MirInstruction cmp_clone = *hb;
+                            cmp_clone.destination = clone_vreg;
+                            cmp_clone.name = NULL;
+                            cmp_clone.arguments = NULL;
+                            cmp_clone.argument_count = 0;
+                            cmp_clone.argument_sizes = NULL;
+                            cmp_clone.argument_classes = NULL;
+                            MirInstruction branchinstr = fp_make_instr(MIR_BRANCH, -1, clone_vreg, -1, MIR_VALUE_INT);
+                            branchinstr.label_id = g_id;
+                            MirBasicBlock *pre = &function->blocks[preheader];
+                            size_t insert_at = pre->instruction_count ? pre->instruction_count - 1 : 0;
+                            if (!fp_insert_before(pre, insert_at, &cmp_clone) ||
+                                !fp_insert_before(pre, insert_at + 1, &branchinstr))
+                                oom = 1;
+                            int pre_succ[2];
+                            pre_succ[0] = g_id;
+                            pre_succ[1] = header_id;
+                            if (!oom && !fp_set_successors(&function->blocks[preheader], pre_succ, 2))
+                                oom = 1;
+                        }
                     }
                     if (!oom){
-                        /* Rewrite loop accesses to field-register ops,
-                         * then drop the address ADDs (single-use). */
+                        /* Rewrite loop accesses to field-register ops. */
                         for (size_t ai = 0; ai < access_count; ai++){
                             MirBasicBlock *block = &function->blocks[accesses[ai].block];
                             MirInstruction *instruction = &block->instructions[accesses[ai].index];
@@ -1468,42 +1834,8 @@ void mir_promote_fields(MirModule *module){
                             instruction->arguments = NULL;
                             instruction->argument_count = 0;
                         }
-                        /* Remove the address ADD instructions:
-                         * process blocks from last index down so
-                         * recorded indexes stay valid per block --
-                         * recompute by dest-matching is done via
-                         * the same backward scan over accesses. */
-                        for (size_t ai = access_count; ai-- > 0;){
-                            MirBasicBlock *block = &function->blocks[accesses[ai].block];
-                            /* Find the ADD feeding this access by
-                             * scanning backward from the access. */
-                            int addr_vreg = -1;
-                            /* The access index may have shifted if
-                             * multiple accesses share a block and we
-                             * already removed earlier (higher) ones:
-                             * backward processing keeps lower indexes
-                             * valid. The ADD sits before the access. */
-                            for (size_t j = accesses[ai].index; j-- > 0;){
-                                if (block->instructions[j].op == MIR_ADD &&
-                                    block->instructions[j].destination >= 0){
-                                    /* Verify this ADD was the access
-                                     * address via its dest matching
-                                     * the (now MOV) source before
-                                     * rewrite -- approximate by
-                                     * checking unused-after-removal:
-                                     * recompute from saved offsets is
-                                     * complex; instead remove ADDs
-                                     * whose dest is referenced by no
-                                     * remaining instruction. */
-                                    (void)addr_vreg;
-                                    break;
-                                }
-                            }
-                            (void)block;
-                        }
-                        /* Dead address ADD removal (second pass):
-                         * any ADD in loop blocks whose destination
-                         * is now used by no instruction is removed. */
+                        /* Dead address ADD removal: any ADD in loop
+                         * blocks whose destination is now unused. */
                         for (size_t lb = 0; lb < nb; lb++){
                             if (!in_loop[lb])
                                 continue;
@@ -1536,26 +1868,23 @@ void mir_promote_fields(MirModule *module){
                                 }
                             }
                         }
-                        /* Exit stores. */
+                        /* Guarded exit stores via block splits.
+                         * In-loop returns: split once per block at
+                         * the first return (later ones are dead). */
                         for (size_t e = 0; e < exit_count && !oom; e++){
-                            MirBasicBlock *eblock = &function->blocks[exits[e].block];
-                            size_t at = exits[e].in_loop_block ? exits[e].index : 0;
-                            size_t inserted = 0;
-                            for (size_t fq = 0; fq < field_count; fq++){
-                                int const_vreg = ++next_vreg;
-                                int addr_vreg = ++next_vreg;
-                                MirInstruction cinstr = fp_make_instr(MIR_CONST_INT, const_vreg, -1, -1, MIR_VALUE_INT);
-                                cinstr.int_value = fields[fq].offset;
-                                MirInstruction addinstr = fp_make_instr(MIR_ADD, addr_vreg, pointer_vreg, const_vreg, MIR_VALUE_INT);
-                                MirInstruction storeinstr = fp_make_instr(MIR_STORE_MEM, -1, fields[fq].field_vreg, addr_vreg, fields[fq].kind);
-                                if (!fp_insert_before(eblock, at + inserted, &cinstr) ||
-                                    !fp_insert_before(eblock, at + inserted + 1, &addinstr) ||
-                                    !fp_insert_before(eblock, at + inserted + 2, &storeinstr)){
-                                    oom = 1;
-                                    break;
-                                }
-                                inserted += 3;
+                            if (exits[e].in_loop_block){
+                                int dup = 0;
+                                for (size_t e2 = 0; e2 < e; e2++)
+                                    if (exits[e2].in_loop_block && exits[e2].block == exits[e].block)
+                                        dup = 1;
+                                if (dup)
+                                    continue;
                             }
+                            if (fp_split_block(function, exits[e].block,
+                                               exits[e].in_loop_block ? exits[e].index : 0,
+                                               clone_vreg, fields, field_count, pointer_vreg,
+                                               &next_vreg, &next_block_id) != 0)
+                                oom = 1;
                         }
                     }
                     fp_max_vreg = next_vreg;
@@ -1569,7 +1898,7 @@ void mir_promote_fields(MirModule *module){
         }
         {
             size_t position = 0;
-            for (size_t b = 0; b < nb; b++){
+            for (size_t b = 0; b < function->block_count; b++){
                 function->blocks[b].start_index = position;
                 position += function->blocks[b].instruction_count;
                 function->blocks[b].end_index = position;
