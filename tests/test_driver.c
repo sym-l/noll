@@ -46,6 +46,20 @@ static void write_text(const char *path, const char *text){
     assert(fwrite(text, 1, strlen(text), file) == strlen(text));
     fclose(file);
 }
+static char *read_text_file(const char *path){
+    FILE *file = fopen(path, "rb");
+    assert(file != NULL);
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    assert(size >= 0);
+    fseek(file, 0, SEEK_SET);
+    char *buffer = malloc((size_t)size + 1);
+    assert(buffer != NULL);
+    size_t length = fread(buffer, 1, (size_t)size, file);
+    buffer[length] = '\0';
+    fclose(file);
+    return buffer;
+}
 static double read_double_output(const char *path){
     FILE *file = fopen(path, "rb");
     assert(file != NULL);
@@ -727,6 +741,37 @@ static void test_opt_levels(void){
         assert(read_double_output(out_path) == 5050);
     }
 }
+static void test_formatter_roundtrip(void){
+    const char *compiler = find_compiler();
+    assert(compiler != NULL);
+    char src_path[512];
+    char exe_path[1024];
+    char cmd[4096];
+    tmp_path(src_path, sizeof(src_path), "noll_driver_fmt.noll");
+    snprintf(exe_path, sizeof(exe_path), "%s.exe", src_path);
+    write_text(src_path, "fn main() -> i32 { let x: i64 = 1+2*3; if(x>3){return 1;} return 0; }");
+    snprintf(cmd, sizeof(cmd), "%s fmt %s", compiler, src_path);
+    assert(run_command(cmd) == 0);
+    char *formatted = read_text_file(src_path);
+    assert(formatted != NULL);
+    assert(strstr(formatted, "let x: i64 = 1 + 2 * 3;") != NULL);
+    assert(strstr(formatted, "fn main() -> i32") != NULL);
+    free(formatted);
+    snprintf(cmd, sizeof(cmd), "%s %s -o %s", compiler, src_path, exe_path);
+    assert(run_command(cmd) == 0);
+    int status = system(exe_path);
+    assert(status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    /* Idempotent: formatting again changes nothing. */
+    char *first = read_text_file(src_path);
+    assert(first != NULL);
+    snprintf(cmd, sizeof(cmd), "%s fmt %s", compiler, src_path);
+    assert(run_command(cmd) == 0);
+    char *second = read_text_file(src_path);
+    assert(second != NULL);
+    assert(strcmp(first, second) == 0);
+    free(first);
+    free(second);
+}
 static void test_freestanding(void){
     const char *compiler = find_compiler();
     assert(compiler != NULL);
@@ -746,6 +791,7 @@ static void test_freestanding(void){
 }
 int main(void){
     test_help_version_and_invalid();
+    test_formatter_roundtrip();
     test_freestanding();
     test_opt_levels();
     test_compile_and_run();
