@@ -890,11 +890,8 @@ static MirSsaStatus ssa_cse_and_dce(SsaFunction *ctx){
                         if (instruction->op == MIR_CONST_FLOAT &&
                             memcmp(&cand->float_value, &instruction->float_value, sizeof(double)) != 0)
                             continue;
-                        /* Same-block CSE only: the candidate was
-                         * appended earlier in this sweep of this
-                         * block, so it dominates the match and its
-                         * live range stays local to the block. */
-                        int dominates = cand->block == b;
+                        int dominates = cand->block == b ? cand->index < i
+                            : ctx->dominates[b * n + cand->block];
                         if (!dominates || cand->dest == dest)
                             continue;
                         if ((def_counts && cand->dest >= 0 && cand->dest <= max_vreg ? def_counts[cand->dest] != 1 : count_definitions_of(function, cand->dest) != 1))
@@ -927,11 +924,8 @@ static MirSsaStatus ssa_cse_and_dce(SsaFunction *ctx){
                         if (instruction->op == MIR_CONST_FLOAT &&
                             memcmp(&cand->float_value, &instruction->float_value, sizeof(double)) != 0)
                             continue;
-                        /* Same-block CSE only: the candidate was
-                         * appended earlier in this sweep of this
-                         * block, so it dominates the match and its
-                         * live range stays local to the block. */
-                        int dominates = cand->block == b;
+                        int dominates = cand->block == b ? cand->index < i
+                            : ctx->dominates[b * n + cand->block];
                         if (!dominates || cand->dest == dest)
                             continue;
                         if ((def_counts && cand->dest >= 0 && cand->dest <= max_vreg ? def_counts[cand->dest] != 1 : count_definitions_of(function, cand->dest) != 1))
