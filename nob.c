@@ -162,17 +162,31 @@ int main(int argc, char **argv) {
   {
     const char *runtime_src = "runtime/noll_runtime.c";
     const char *runtime_obj = OBJ_FOLDER "/noll_runtime.o";
+    const char *runtime_free_obj = OBJ_FOLDER "/noll_runtime_free.o";
     const char *runtime_deps[] = {runtime_src, "include/noll_runtime.h"};
-    if (nob_needs_rebuild(runtime_obj, runtime_deps, 2)) {
+    int runtime_rebuild = nob_needs_rebuild(runtime_obj, runtime_deps, 2);
+    int runtime_free_rebuild = nob_needs_rebuild(runtime_free_obj, runtime_deps, 2);
+    if (runtime_rebuild || runtime_free_rebuild) {
       Nob_Cmd cmd = {0};
       nob_cc(&cmd);
       nob_cmd_append(&cmd, "-std=c11", "-O2", "-fPIC", "-Iinclude", "-c", runtime_src, "-o", runtime_obj);
       if (!nob_cmd_run(&cmd)) {
         return 1;
       }
+      Nob_Cmd free_cmd = {0};
+      nob_cc(&free_cmd);
+      nob_cmd_append(&free_cmd, "-std=c11", "-O2", "-fPIC", "-Iinclude", "-DNOLL_FREESTANDING", "-fno-stack-protector", "-nostdlib", "-c", runtime_src, "-o", runtime_free_obj);
+      if (!nob_cmd_run(&free_cmd)) {
+        return 1;
+      }
       Nob_Cmd ar_cmd = {0};
       nob_cmd_append(&ar_cmd, "ar", "rcs", BUILD_FOLDER "/libnollruntime.a", runtime_obj);
       if (!nob_cmd_run(&ar_cmd)) {
+        return 1;
+      }
+      Nob_Cmd free_ar_cmd = {0};
+      nob_cmd_append(&free_ar_cmd, "ar", "rcs", BUILD_FOLDER "/libnollruntime_free.a", runtime_free_obj);
+      if (!nob_cmd_run(&free_ar_cmd)) {
         return 1;
       }
     }

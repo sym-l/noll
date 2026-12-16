@@ -139,20 +139,27 @@ static char *find_runtime_lib(const NollDriverOptions *options){
         size_t dir_length = (size_t)(slash - options->executable_path);
         if (dir_length + 32 < sizeof(exe_candidate)){
             memcpy(exe_candidate, options->executable_path, dir_length);
-            strcpy(exe_candidate + dir_length, "/libnollruntime.a");
+            strcpy(exe_candidate + dir_length, options->freestanding ? "/libnollruntime_free.a" : "/libnollruntime.a");
             candidates[candidate_count++] = exe_candidate;
         }
         if (dir_length + 40 < sizeof(exe_lib_candidate)){
             memcpy(exe_lib_candidate, options->executable_path, dir_length);
-            strcpy(exe_lib_candidate + dir_length, "/../lib/libnollruntime.a");
+            strcpy(exe_lib_candidate + dir_length, options->freestanding ? "/../lib/libnollruntime_free.a" : "/../lib/libnollruntime.a");
             candidates[candidate_count++] = exe_lib_candidate;
         }
     }
-    candidates[candidate_count++] = "build/libnollruntime.a";
-    candidates[candidate_count++] = "../build/libnollruntime.a";
-    candidates[candidate_count++] = "./libnollruntime.a";
-    candidates[candidate_count++] = "runtime/libnollruntime.a";
-    candidates[candidate_count++] = "/usr/local/lib/libnollruntime.a";
+    if (options->freestanding){
+        candidates[candidate_count++] = "build/libnollruntime_free.a";
+        candidates[candidate_count++] = "../build/libnollruntime_free.a";
+        candidates[candidate_count++] = "runtime/libnollruntime_free.a";
+        candidates[candidate_count++] = "/usr/local/lib/libnollruntime_free.a";
+    } else {
+        candidates[candidate_count++] = "build/libnollruntime.a";
+        candidates[candidate_count++] = "../build/libnollruntime.a";
+        candidates[candidate_count++] = "./libnollruntime.a";
+        candidates[candidate_count++] = "runtime/libnollruntime.a";
+        candidates[candidate_count++] = "/usr/local/lib/libnollruntime.a";
+    }
     for (size_t i = 0; i < candidate_count; i++){
         if (file_exists(candidates[i]))
             return with_suffix(candidates[i], "");
