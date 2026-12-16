@@ -1419,6 +1419,13 @@ agg_fail:
     free(fields);
     return NULL;
 }
+static int keep_imports_next;
+int parser_parse_statement_into_keep_imports(Parser *parser, Stmt ***items, size_t *count){
+    keep_imports_next = 1;
+    int rc = parser_parse_statement_into(parser, items, count);
+    keep_imports_next = 0;
+    return rc;
+}
 int parser_parse_statement_into(Parser *parser, Stmt ***items, size_t *count){
     if (!parser || !items || !count)
         return -1;
@@ -1427,7 +1434,7 @@ int parser_parse_statement_into(Parser *parser, Stmt ***items, size_t *count){
     Stmt *stmt = parser_parse_statement(parser);
     if (!stmt)
         return -1;
-    if (stmt->is_import && stmt->kind == STMT_BLOCK){
+    if (stmt->is_import && stmt->kind == STMT_BLOCK && !keep_imports_next){
         Stmt **children = stmt->as.block.statements;
         size_t child_count = stmt->as.block.statement_count;
         stmt->as.block.statements = NULL;
@@ -2046,7 +2053,8 @@ Stmt *parser_parse_statement(Parser *parser){
         if (parser->imports)
             import_stack_pop(parser->imports);
         free(child.base_dir);
-        free(relative);
+        /* relative is copied into the import block below before
+         * this free would dangle; keep it alive until then. */
         free(source);
         free(canonical);
         free(resolved);
@@ -2059,8 +2067,16 @@ Stmt *parser_parse_statement(Parser *parser){
             return NULL;
         }
         Stmt *block = located_stmt(stmt_block(items, count), import_token);
-        if (block)
+        if (block){
             block->is_import = 1;
+            {
+                size_t plen = strlen(relative);
+                block->import_path = malloc(plen + 1);
+                if (block->import_path)
+                    memcpy(block->import_path, relative, plen + 1);
+            }
+        }
+        free(relative);
         if (!block){
             for (size_t i = 0; i < count; i++)
                 stmt_free(items[i]);

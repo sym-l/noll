@@ -158,6 +158,31 @@ static void print_node(FILE *stream, const Expr *expr, int parent_precedence, in
         }
         fputc('"', stream);
         break;
+    case EXPR_FIELD:
+        print_node(stream, expr->as.field.base, current_precedence, 0, BINARY_ADD);
+        fputc('.', stream);
+        fputs(expr->as.field.field ? expr->as.field.field : "", stream);
+        break;
+    case EXPR_STRUCT_INIT: {
+        const NollNominal *entry = noll_types_nominal(expr->as.struct_init.nominal_id);
+        fprintf(stream, "%s { ", entry && entry->name ? entry->name : "?");
+        for (size_t i = 0; i < expr->as.struct_init.field_count; i++){
+            if (i) fputs(", ", stream);
+            fprintf(stream, "%s: ", expr->as.struct_init.field_names[i] ? expr->as.struct_init.field_names[i] : "");
+            print_node(stream, expr->as.struct_init.values[i], 0, 0, BINARY_ADD);
+        }
+        fputs(" }", stream);
+        break;
+    }
+    case EXPR_SIZEOF: {
+        char typebuf[128];
+        noll_type_ref_format(expr->as.type_size.type, typebuf, sizeof(typebuf));
+        fprintf(stream, "%s(%s", expr->as.type_size.mode == 0 ? "sizeof" : expr->as.type_size.mode == 1 ? "alignof" : "offsetof", typebuf);
+        if (expr->as.type_size.field_name)
+            fprintf(stream, ", %s", expr->as.type_size.field_name);
+        fputc(')', stream);
+        break;
+    }
     case EXPR_INDEX:
         print_node(stream, expr->as.index.base, current_precedence, 0, BINARY_ADD);
         fputc('[', stream);
@@ -206,17 +231,43 @@ static void stmt_indent(FILE *stream, int depth){
     for (int i = 0; i < depth; i++)
         fputs("    ", stream);
 }
-static void print_params(FILE *stream, const Stmt *stmt);
-static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth);
 static void print_params(FILE *stream, const Stmt *stmt){
     fputc('(', stream);
-    for (size_t i = 0; i < stmt->as.function.parameter_count; i++)
-        fprintf(stream, "%s%s", i ? ", " : "", stmt->as.function.parameters[i] ? stmt->as.function.parameters[i] : "");
+    for (size_t i = 0; i < stmt->as.function.parameter_count; i++){
+        if (i) fputs(", ", stream);
+        fprintf(stream, "%s", stmt->as.function.parameters[i] ? stmt->as.function.parameters[i] : "");
+        if (stmt->as.function.parameter_types && !noll_type_ref_is_invalid(stmt->as.function.parameter_types[i])){
+            char typebuf[256];
+            noll_type_ref_format(stmt->as.function.parameter_types[i], typebuf, sizeof(typebuf));
+            fprintf(stream, ": %s", typebuf);
+        }
+    }
     fputc(')', stream);
+}
+static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth);
+static void print_block_body(FILE *stream, const Stmt *body, int depth){
+    if (!body || body->kind != STMT_BLOCK){
+        fputc(' ', stream);
+        print_stmt_at(stream, body, depth);
+        return;
+    }
+    fputs(" {\n", stream);
+    for (size_t i = 0; i < body->as.block.statement_count; i++){
+        stmt_indent(stream, depth + 1);
+        print_stmt_at(stream, body->as.block.statements[i], depth + 1);
+        fputc('\n', stream);
+    }
+    stmt_indent(stream, depth);
+    fputc('}', stream);
 }
 static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
     if (!stmt)
         return;
+    if (stmt->is_import){
+        if (stmt->import_path)
+            fprintf(stream, "import \"%s\";", stmt->import_path);
+        return;
+    }
     switch (stmt->kind){
     case STMT_BLOCK:
         fputs("{\n", stream);
@@ -226,7 +277,7 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
             fputc('\n', stream);
         }
         stmt_indent(stream, depth);
-        fputs("}", stream);
+        fputc('}', stream);
         break;
     case STMT_EXPRESSION:
         expr_print(stream, stmt->as.expression);
@@ -235,7 +286,7 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
     case STMT_LET:
         fprintf(stream, "let %s", stmt->as.let.name ? stmt->as.let.name : "");
         if (!noll_type_ref_is_invalid(stmt->as.let.type)){
-            char typebuf[128];
+            char typebuf[256];
             noll_type_ref_format(stmt->as.let.type, typebuf, sizeof(typebuf));
             fprintf(stream, ": %s", typebuf);
         }
@@ -248,28 +299,118 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         fprintf(stream, "fn %s", stmt->as.function.name ? stmt->as.function.name : "");
         print_params(stream, stmt);
         if (!noll_type_ref_is_invalid(stmt->as.function.return_type)){
-            char typebuf[128];
+            char typebuf[256];
             noll_type_ref_format(stmt->as.function.return_type, typebuf, sizeof(typebuf));
             fprintf(stream, " -> %s", typebuf);
         }
-        fputs(" ", stream);
-        print_stmt_at(stream, stmt->as.function.body, depth);
+        print_block_body(stream, stmt->as.function.body, depth);
         break;
+    case STMT_EXTERN:
+        fprintf(stream, "extern \"C\" fn %s", stmt->as.function.name ? stmt->as.function.name : "");
+        print_params(stream, stmt);
+        if (!noll_type_ref_is_invalid(stmt->as.function.return_type)){
+            char typebuf[256];
+            noll_type_ref_format(stmt->as.function.return_type, typebuf, sizeof(typebuf));
+            fprintf(stream, " -> %s", typebuf);
+        }
+        fputc(';', stream);
+        break;
+    case STMT_AGGREGATE: {
+        const NollNominal *entry = noll_types_nominal(stmt->as.aggregate.nominal_id);
+        fprintf(stream, "%s %s", stmt->as.aggregate.is_union ? "union" : stmt->as.aggregate.is_enum ? "enum" : "struct",
+                stmt->as.aggregate.name ? stmt->as.aggregate.name : "");
+        if (stmt->as.aggregate.is_enum)
+            fprintf(stream, ": %s", noll_type_name(stmt->as.aggregate.underlying));
+        if (entry && entry->field_count){
+            fputs(" {\n", stream);
+            for (size_t i = 0; i < entry->field_count; i++){
+                const NollField *field = &entry->fields[i];
+                char typebuf[256];
+                noll_type_ref_format(field->type, typebuf, sizeof(typebuf));
+                stmt_indent(stream, depth + 1);
+                if (entry->is_enum){
+                    fprintf(stream, "%s", field->name ? field->name : "");
+                    if (field->payload_count){
+                        fputc('(', stream);
+                        for (size_t pg = 0; pg < field->payload_count; pg++){
+                            char pbuf[256];
+                            noll_type_ref_format(field->payload_types[pg], pbuf, sizeof(pbuf));
+                            fprintf(stream, "%s%s", pg ? ", " : "", pbuf);
+                        }
+                        fputc(')', stream);
+                    }
+                    if (field->discriminant)
+                        fprintf(stream, " = %lld", (long long)field->discriminant);
+                    fputs(",\n", stream);
+                } else {
+                    fprintf(stream, "%s: %s,\n", field->name ? field->name : "", typebuf);
+                }
+            }
+            stmt_indent(stream, depth);
+            fputc('}', stream);
+        } else {
+            fputs(" {}", stream);
+        }
+        break;
+    }
     case STMT_IF:
         fputs("if ", stream);
         expr_print(stream, stmt->as.if_statement.condition);
-        fputs(" ", stream);
-        print_stmt_at(stream, stmt->as.if_statement.then_branch, depth);
+        print_block_body(stream, stmt->as.if_statement.then_branch, depth);
         if (stmt->as.if_statement.else_branch){
-            fputs(" else ", stream);
-            print_stmt_at(stream, stmt->as.if_statement.else_branch, depth);
+            fputs(" else", stream);
+            print_block_body(stream, stmt->as.if_statement.else_branch, depth);
         }
         break;
     case STMT_WHILE:
         fputs("while ", stream);
         expr_print(stream, stmt->as.while_statement.condition);
-        fputs(" ", stream);
-        print_stmt_at(stream, stmt->as.while_statement.body, depth);
+        print_block_body(stream, stmt->as.while_statement.body, depth);
+        break;
+    case STMT_FOR:
+        fputs("for (", stream);
+        if (stmt->as.for_statement.init)
+            print_stmt_at(stream, stmt->as.for_statement.init, depth);
+        fputc(';', stream);
+        if (stmt->as.for_statement.condition){
+            fputc(' ', stream);
+            expr_print(stream, stmt->as.for_statement.condition);
+            fputc(' ', stream);
+        }
+        fputc(';', stream);
+        if (stmt->as.for_statement.step){
+            fputc(' ', stream);
+            print_stmt_at(stream, stmt->as.for_statement.step, depth);
+            fputc(' ', stream);
+        }
+        fputs(") ", stream);
+        print_block_body(stream, stmt->as.for_statement.body, depth);
+        break;
+    case STMT_ASSIGN:
+        fprintf(stream, "%s = ", stmt->as.assign.name ? stmt->as.assign.name : "");
+        expr_print(stream, stmt->as.assign.value);
+        fputs(";", stream);
+        break;
+    case STMT_ASSIGN_DEREF:
+        fputc('*', stream);
+        expr_print(stream, stmt->as.assign_deref.pointer);
+        fputs(" = ", stream);
+        expr_print(stream, stmt->as.assign_deref.value);
+        fputs(";", stream);
+        break;
+    case STMT_ASSIGN_INDEX:
+        expr_print(stream, stmt->as.assign_index.base);
+        fputc('[', stream);
+        expr_print(stream, stmt->as.assign_index.index);
+        fputs("] = ", stream);
+        expr_print(stream, stmt->as.assign_index.value);
+        fputs(";", stream);
+        break;
+    case STMT_ASSIGN_FIELD:
+        expr_print(stream, stmt->as.assign_field.base);
+        fprintf(stream, ".%s = ", stmt->as.assign_field.field ? stmt->as.assign_field.field : "");
+        expr_print(stream, stmt->as.assign_field.value);
+        fputs(";", stream);
         break;
     case STMT_RETURN:
         fputs("return", stream);
@@ -286,12 +427,7 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         fputs("continue;", stream);
         break;
     default:
-        /* Fallback for less common statements: print as expression
-         * statement when possible, otherwise a comment. */
-        if (stmt->kind == STMT_EXPRESSION)
-            expr_print(stream, stmt->as.expression);
-        else
-            fputs("/* stmt */", stream);
+        fputs("/* stmt */", stream);
         break;
     }
 }

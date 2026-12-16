@@ -108,6 +108,7 @@ struct Stmt {
     size_t line;
     size_t column;
     int is_import;
+    char *import_path;
     union {
         Expr *expression;
         struct {

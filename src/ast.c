@@ -483,6 +483,7 @@ Stmt *stmt_return(Expr *value){
 void stmt_free(Stmt *stmt){
     if (!stmt)
         return;
+    free(stmt->import_path);
     switch (stmt->kind){
     case STMT_EXPRESSION:
         expr_free(stmt->as.expression);
