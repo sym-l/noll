@@ -7,4 +7,5 @@
 #include <stdio.h>
 #include "ast.h"
 void expr_print(FILE *stream, const Expr *expr);
+void stmt_print(FILE *stream, const Stmt *stmt);
 #endif

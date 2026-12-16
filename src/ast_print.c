@@ -4,6 +4,7 @@
  */
 #include <stdio.h>
 #include "ast_print.h"
+#include "noll_types.h"
 
 static int precedence(const Expr *expr){
     if (!expr) return 0;
@@ -199,4 +200,103 @@ static void print_node(FILE *stream, const Expr *expr, int parent_precedence, in
 void expr_print(FILE *stream, const Expr *expr){
     if (!stream || !expr) return;
     print_node(stream, expr, 0, 0, BINARY_ADD);
+}
+
+static void stmt_indent(FILE *stream, int depth){
+    for (int i = 0; i < depth; i++)
+        fputs("    ", stream);
+}
+static void print_params(FILE *stream, const Stmt *stmt);
+static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth);
+static void print_params(FILE *stream, const Stmt *stmt){
+    fputc('(', stream);
+    for (size_t i = 0; i < stmt->as.function.parameter_count; i++)
+        fprintf(stream, "%s%s", i ? ", " : "", stmt->as.function.parameters[i] ? stmt->as.function.parameters[i] : "");
+    fputc(')', stream);
+}
+static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
+    if (!stmt)
+        return;
+    switch (stmt->kind){
+    case STMT_BLOCK:
+        fputs("{\n", stream);
+        for (size_t i = 0; i < stmt->as.block.statement_count; i++){
+            stmt_indent(stream, depth + 1);
+            print_stmt_at(stream, stmt->as.block.statements[i], depth + 1);
+            fputc('\n', stream);
+        }
+        stmt_indent(stream, depth);
+        fputs("}", stream);
+        break;
+    case STMT_EXPRESSION:
+        expr_print(stream, stmt->as.expression);
+        fputs(";", stream);
+        break;
+    case STMT_LET:
+        fprintf(stream, "let %s", stmt->as.let.name ? stmt->as.let.name : "");
+        if (!noll_type_ref_is_invalid(stmt->as.let.type)){
+            char typebuf[128];
+            noll_type_ref_format(stmt->as.let.type, typebuf, sizeof(typebuf));
+            fprintf(stream, ": %s", typebuf);
+        }
+        fputs(" = ", stream);
+        if (stmt->as.let.initializer)
+            expr_print(stream, stmt->as.let.initializer);
+        fputs(";", stream);
+        break;
+    case STMT_FUNCTION:
+        fprintf(stream, "fn %s", stmt->as.function.name ? stmt->as.function.name : "");
+        print_params(stream, stmt);
+        if (!noll_type_ref_is_invalid(stmt->as.function.return_type)){
+            char typebuf[128];
+            noll_type_ref_format(stmt->as.function.return_type, typebuf, sizeof(typebuf));
+            fprintf(stream, " -> %s", typebuf);
+        }
+        fputs(" ", stream);
+        print_stmt_at(stream, stmt->as.function.body, depth);
+        break;
+    case STMT_IF:
+        fputs("if ", stream);
+        expr_print(stream, stmt->as.if_statement.condition);
+        fputs(" ", stream);
+        print_stmt_at(stream, stmt->as.if_statement.then_branch, depth);
+        if (stmt->as.if_statement.else_branch){
+            fputs(" else ", stream);
+            print_stmt_at(stream, stmt->as.if_statement.else_branch, depth);
+        }
+        break;
+    case STMT_WHILE:
+        fputs("while ", stream);
+        expr_print(stream, stmt->as.while_statement.condition);
+        fputs(" ", stream);
+        print_stmt_at(stream, stmt->as.while_statement.body, depth);
+        break;
+    case STMT_RETURN:
+        fputs("return", stream);
+        if (stmt->as.return_statement.value){
+            fputc(' ', stream);
+            expr_print(stream, stmt->as.return_statement.value);
+        }
+        fputs(";", stream);
+        break;
+    case STMT_BREAK:
+        fputs("break;", stream);
+        break;
+    case STMT_CONTINUE:
+        fputs("continue;", stream);
+        break;
+    default:
+        /* Fallback for less common statements: print as expression
+         * statement when possible, otherwise a comment. */
+        if (stmt->kind == STMT_EXPRESSION)
+            expr_print(stream, stmt->as.expression);
+        else
+            fputs("/* stmt */", stream);
+        break;
+    }
+}
+void stmt_print(FILE *stream, const Stmt *stmt){
+    if (!stream || !stmt)
+        return;
+    print_stmt_at(stream, stmt, 0);
 }

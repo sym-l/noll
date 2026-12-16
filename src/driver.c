@@ -10,6 +10,7 @@
 #include "tokenizer.h"
 #include "parser.h"
 #include "semantic.h"
+#include "ast_print.h"
 #include "typecheck.h"
 #include "ir_lower.h"
 #include "ir_validate.h"
@@ -949,6 +950,7 @@ static void print_usage(FILE *stream){
         "  --no-optimize         disable IR optimization\n"
         "  --object-only         same as -c\n"
         "  --freestanding        _start entry, -nostdlib static link (typed main only)\n"
+        "  fmt <file>            format source in place\n"
         "  --dump-mir <file>     dump MIR to a file\n"
         "  --dump-machine <file> dump Machine IR to a file\n"
         "  --dump-code <file>    dump emitted machine code as hex\n"
@@ -1002,6 +1004,42 @@ int noll_driver_main(int argc, char **argv){
     options.opt_level = 2;
     options.executable_path = argc > 0 ? argv[0] : NULL;
     const char *input = NULL;
+    if (argc >= 3 && strcmp(argv[1], "fmt") == 0){
+        const char *fmt_path = argv[2];
+        char *fmt_source = read_entire_file(fmt_path, NULL);
+        if (!fmt_source){
+            fprintf(stderr, "noll: error: cannot read '%s'\n", fmt_path);
+            return 2;
+        }
+        FILE *fmt_out = fopen(fmt_path, "wb");
+        if (!fmt_out){
+            fprintf(stderr, "noll: error: cannot write '%s'\n", fmt_path);
+            free(fmt_source);
+            return 2;
+        }
+        Lexer fmt_lexer;
+        Parser fmt_parser;
+        lexer_init(&fmt_lexer, fmt_source);
+        parser_init(&fmt_parser, &fmt_lexer);
+        fmt_parser.base_dir = NULL;
+        Stmt **fmt_items = NULL;
+        size_t fmt_count = 0;
+        int fmt_rc = parser_parse_statement_into(&fmt_parser, &fmt_items, &fmt_count);
+        if (fmt_rc < 0){
+            fprintf(stderr, "noll: error: %s\n", fmt_parser.error_message ? fmt_parser.error_message : "parse error");
+            fclose(fmt_out);
+            free(fmt_source);
+            return 2;
+        }
+        for (size_t fi = 0; fi < fmt_count; fi++){
+            stmt_print(fmt_out, fmt_items[fi]);
+            stmt_free(fmt_items[fi]);
+        }
+        free(fmt_items);
+        fclose(fmt_out);
+        free(fmt_source);
+        return 0;
+    }
     for (int i = 1; i < argc; i++){
         const char *arg = argv[i];
         if (strcmp(arg, "--version") == 0){
