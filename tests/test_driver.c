@@ -127,6 +127,11 @@ static void test_compile_and_run(void){
     compile_and_run(compiler, "noll_driver_typed_add.noll", "{ fn add(a: i64, b: i64) -> i64 { return a + b } to_f64(add(40, 2)) }", 42);
     compile_and_run(compiler, "noll_driver_typed_fact.noll", "{ fn fact(n: i64) -> i64 { if (n <= 1) { return 1 } return n * fact(n - 1) } to_f64(fact(10)) }", 3628800);
     compile_and_run(compiler, "noll_driver_typed_loop.noll", "{ let s: i64 = 0; let i: i64 = 1; while (i <= 100) { s = s + i; i = i + 1 } to_f64(s) }", 5050);
+    /* Self-tail-recursion becomes a loop: deep calls must not
+     * grow the stack, and swapped arguments update in parallel. */
+    compile_and_run(compiler, "noll_driver_tailcall_deep.noll", "{ fn down(n: i64, acc: i64) -> i64 { if (n <= 0) { return acc; } return down(n - 1, acc + n); } to_f64(down(1000000, 0)) }", 500000500000);
+    compile_and_run(compiler, "noll_driver_tailcall_swap.noll", "{ fn swap(n: i64, a: i64, b: i64) -> i64 { if (n <= 0) { return a - b; } return swap(n - 1, b, a + b); } to_f64(swap(10, 0, 1)) }", -34);
+    compile_and_run(compiler, "noll_driver_nontail_fib.noll", "{ fn fib(n: i64) -> i64 { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); } to_f64(fib(20)) }", 6765);
     compile_and_exit(compiler, "noll_driver_main_zero.noll", "fn main() -> i32 { return 0; }", 0);
     compile_and_exit(compiler, "noll_driver_main_even.noll", "fn is_even(n: i64) -> bool { return n % 2 == 0; } fn main() -> i32 { if is_even(42) { return 0; } return 1; }", 0);
     compile_and_exit(compiler, "noll_driver_main_odd.noll", "fn is_even(n: i64) -> bool { return n % 2 == 0; } fn main() -> i32 { if is_even(41) { return 0; } return 1; }", 1);
