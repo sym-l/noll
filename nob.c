@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
       }
       Nob_Cmd free_cmd = {0};
       nob_cc(&free_cmd);
-      nob_cmd_append(&free_cmd, "-std=c11", "-O2", "-fPIC", "-Iinclude", "-DNOLL_FREESTANDING", "-fno-stack-protector", "-nostdlib", "-c", runtime_src, "-o", runtime_free_obj);
+      nob_cmd_append(&free_cmd, "-std=c11", "-O2", "-fPIC", "-Iinclude", "-DNOLL_FREESTANDING", "-fno-stack-protector", "-fno-builtin", "-nostdlib", "-c", runtime_src, "-o", runtime_free_obj);
       if (!nob_cmd_run(&free_cmd)) {
         return 1;
       }

@@ -11,7 +11,7 @@ libnollruntime_free.a: noll_runtime_free.o
 	$(AR) rcs libnollruntime_free.a noll_runtime_free.o
 
 noll_runtime_free.o: noll_runtime.c ../include/noll_runtime.h
-	$(CC) $(CFLAGS) -DNOLL_FREESTANDING -fno-stack-protector -nostdlib -c noll_runtime.c -o noll_runtime_free.o
+	$(CC) $(CFLAGS) -DNOLL_FREESTANDING -fno-stack-protector -fno-builtin -nostdlib -c noll_runtime.c -o noll_runtime_free.o
 
 libnollruntime.a: noll_runtime.o
 	$(AR) rcs libnollruntime.a noll_runtime.o
