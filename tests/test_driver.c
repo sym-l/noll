@@ -167,6 +167,16 @@ static void test_compile_and_run(void){
     compile_and_run(compiler, "noll_driver_capture_addr.noll", "{ let x: i64 = 1; fn set() -> i64 { let q: *i64 = &x; *q = 9; return x } set() + x }", 18);
     compile_and_exit(compiler, "noll_driver_struct_exit.noll", "struct P { x: i64, y: i64 } fn main() -> i32 { let p: P = P { x: 10, y: 20 }; p.x = p.x + p.y; return to_i32(p.x); }", 30);
     compile_and_exit(compiler, "noll_driver_struct_ptr.noll", "struct P { x: i64, y: i64 } fn main() -> i32 { let p: P = P { x: 3, y: 4 }; let q: *P = &p; q.x = 30; if (q.y == 4 && p.x == 30) { return 0; } return 1; }", 0);
+    /* Round 16/17 field promotion: zero-trip must not dereference,
+     * iterated/conditional/early-exit updates stay coherent. */
+    compile_and_exit(compiler, "noll_driver_fieldpromo_null.noll",
+        "struct P { a: i64, b: i64 } fn f(p: *P, n: i64) -> i64 { let i: i64 = 0; while (i < n) { p.a = p.a + p.b; i = i + 1; } return 0; } fn main() -> i32 { let nullp: *P = null; if (f(nullp, 0) != 0) { return 1; } let q: P = P { a: 3, b: 4 }; if (f(&q, 10) != 0) { return 2; } if (q.a != 43) { return 3; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_fieldpromo_cond.noll",
+        "struct P { a: i64, b: i64 } fn bump(p: *P, n: i64) -> i64 { let i: i64 = 0; while (i < n) { if (i % 2 == 0) { p.a = p.a + p.b; } else { p.a = p.a - 1; } i = i + 1; } return p.a; } fn main() -> i32 { let q: P = P { a: 10, b: 3 }; if (bump(&q, 4) != 14) { return 1; } if (q.a != 14) { return 2; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_fieldpromo_earlyret.noll",
+        "struct P { a: i64, b: i64 } fn bump(p: *P, n: i64) -> i64 { let i: i64 = 0; while (i < n) { p.a = p.a + p.b; if (i == 2) { return p.a; } i = i + 1; } return p.a; } fn main() -> i32 { let q: P = P { a: 1, b: 10 }; if (bump(&q, 100) != 31) { return 1; } if (q.a != 31) { return 2; } return 0; }", 0);
+    compile_and_exit(compiler, "noll_driver_fieldpromo_reassign.noll",
+        "struct P { a: i64, b: i64 } fn bump(p: *P, q: *P, n: i64) -> i64 { let i: i64 = 0; while (i < n) { p.a = p.a + q.b; i = i + 1; } return p.a; } fn main() -> i32 { let x: P = P { a: 1, b: 2 }; let y: P = P { a: 0, b: 3 }; if (bump(&x, &y, 4) != 13) { return 1; } if (x.a != 13 || y.b != 3) { return 2; } return 0; }", 0);
     compile_and_exit(compiler, "noll_driver_enum_union.noll", "enum Color: i32 { Red = 0, Green = 5, Blue } union Value { integer: i64, floating: f64 } fn main() -> i32 { let c: Color = Color.Blue; let u: Value = Value { integer: 42 }; if (c == Color.Blue && u.integer == 42) { return 0; } return 1; }", 0);
 }
 static void compile_extern_exit(const char *compiler, const char *lib_obj, const char *source_name, const char *source, int expected_status){
