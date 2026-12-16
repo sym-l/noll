@@ -445,7 +445,7 @@ static int is_known_builtin(const char *name, size_t *expected_args){
         *expected_args = 2;
         return 1;
     }
-    if (strcmp(name, "alloc") == 0 || strcmp(name, "free") == 0){
+    if (strcmp(name, "alloc") == 0 || strcmp(name, "free") == 0 || strcmp(name, "panic") == 0){
         *expected_args = 1;
         return 1;
     }

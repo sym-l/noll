@@ -569,6 +569,19 @@ static const struct {
     {"floor", floor}, {"ceil", ceil}, {"round", round}
 };
 static int try_builtin(const char *name, const double *arguments, size_t argument_count, double *result, IrInterpreterStatus *status){
+    if (strcmp(name, "panic") == 0){
+        if (argument_count != 1){
+            *status = IR_INTERPRETER_INVALID_ARGUMENT_COUNT;
+            return 1;
+        }
+        if (arguments[0] == 0.0){
+            *status = IR_INTERPRETER_RUNTIME_ERROR;
+            return 1;
+        }
+        *result = arguments[0];
+        *status = IR_INTERPRETER_OK;
+        return 1;
+    }
     if (strcmp(name, "input") == 0){
         if (argument_count != 0){
             *status = IR_INTERPRETER_RUNTIME_ERROR;

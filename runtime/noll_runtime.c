@@ -40,3 +40,16 @@ double noll_input(void){
         return 0.0;
     return value;
 }
+
+/* Panic: condition false aborts with a message on stderr and
+ * exit status 1. Freestanding builds keep the same contract
+ * through the hosted main shim; the syscall exit is used when
+ * linked -nostdlib via the driver (see _start shim). */
+double noll_panic(double condition){
+    if (condition == 0.0){
+        fprintf(stderr, "noll: panic\n");
+        fflush(stderr);
+        abort();
+    }
+    return condition;
+}

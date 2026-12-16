@@ -20,7 +20,8 @@ typedef enum {
     EVAL_LOOP_LIMIT,
     EVAL_RETURN,
     EVAL_BREAK,
-    EVAL_CONTINUE
+    EVAL_CONTINUE,
+    EVAL_PANIC
 } EvalStatus;
 int eval_is_builtin_function(const char *name);
 EvalStatus eval_expression(const Expr *expr, const Environment *env, double *result);

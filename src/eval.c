@@ -97,7 +97,7 @@ int eval_is_builtin_function(const char *name){
         return 0;
     if (strcmp(name, "pow") == 0 || strcmp(name, "input") == 0 ||
         strcmp(name, "alloc") == 0 || strcmp(name, "free") == 0 ||
-        strcmp(name, "ptr_add") == 0)
+        strcmp(name, "ptr_add") == 0 || strcmp(name, "panic") == 0)
         return 1;
     for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++){
         if (strcmp(name, builtins[i].name) == 0)
@@ -706,6 +706,20 @@ static EvalStatus eval_call(const Expr *expr, const Environment *env, double *re
             if (decoded && !decoded->is_extern && decoded->body && (!direct || direct == decoded))
                 indirect_function = decoded;
         }
+    }
+    if (strcmp(name, "panic") == 0){
+        /* assert desugars to this in every layer: one argument
+         * (the condition); false aborts the program. */
+        if (count != 1)
+            return EVAL_ARGUMENT_COUNT;
+        double condition = 0.0;
+        EvalStatus status = eval_node(expr->as.call.arguments[0], env, &condition, depth + 1);
+        if (status != EVAL_OK)
+            return status;
+        if (condition == 0.0)
+            return EVAL_PANIC;
+        *result = condition;
+        return EVAL_OK;
     }
     if (strcmp(name, "input") == 0){
         if (count != 0)
