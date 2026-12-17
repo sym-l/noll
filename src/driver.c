@@ -961,6 +961,7 @@ static void print_usage(FILE *stream){
         "  --freestanding        _start entry, -nostdlib static link (typed main only)\n"
         "  fmt <file>            format source in place\n"
         "  lint <file>           warnings only (unreachable code)\n"
+        "  lsp                   language server (stdio, JSON-RPC)\n"
         "  check <file>          parse and typecheck only\n"
         "  lint <file>           warnings only (unreachable code)\n"
         "  new <dir>             scaffold a project (main.noll + noll.toml)\n"
