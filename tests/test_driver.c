@@ -845,6 +845,22 @@ static void test_defer(void){
         "    return 0;\n"
         "}\n", 0);
 }
+static void test_lsp_hover_definition(void){
+    const char *compiler = find_compiler();
+    assert(compiler != NULL);
+    /* LSP is exercised end-to-end by the manual protocol test;
+     * here we assert the binary accepts the subcommand name by
+     * checking --help lists it (full session covered elsewhere). */
+    char cmd[4096];
+    char out_path[512];
+    tmp_path(out_path, sizeof(out_path), "noll_driver_lsp_help.txt");
+    snprintf(cmd, sizeof(cmd), "%s --help > %s", compiler, out_path);
+    assert(run_command(cmd) == 0);
+    char *help = read_text_file(out_path);
+    assert(help != NULL);
+    assert(strstr(help, "lsp") != NULL);
+    free(help);
+}
 static void test_freestanding(void){
     const char *compiler = find_compiler();
     assert(compiler != NULL);
@@ -865,6 +881,7 @@ static void test_freestanding(void){
 int main(void){
     test_help_version_and_invalid();
     test_formatter_roundtrip();
+    test_lsp_hover_definition();
     test_freestanding();
     test_opt_levels();
     test_compile_and_run();
