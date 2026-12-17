@@ -490,6 +490,42 @@ static void test_modules(void){
     assert(run_command(cmd) == 0);
     status = system(exe_path);
     assert(status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    /* Aliased imports + pub visibility. */
+    char moda[512], modb[512], modmain[512], modbad[512];
+    tmp_path(moda, sizeof(moda), "noll_driver_alias_a.noll");
+    tmp_path(modb, sizeof(modb), "noll_driver_alias_b.noll");
+    tmp_path(modmain, sizeof(modmain), "noll_driver_alias_main.noll");
+    tmp_path(modbad, sizeof(modbad), "noll_driver_alias_bad.noll");
+    write_text(moda,
+        "pub struct Point { x: i64, y: i64 }\n"
+        "pub enum Res: i32 { Ok(i64), Err(i64) }\n"
+        "fn secret(v: i64) -> i64 { return v * 10; }\n"
+        "pub fn make_sum(p: Point) -> Res { return Res.Ok(secret(p.x + p.y)); }\n");
+    write_text(modb,
+        "pub struct Point { x: i64, y: i64, z: i64 }\n"
+        "pub fn calc(p: Point) -> i64 { return p.x + p.y + p.z; }\n");
+    write_text(modmain,
+        "import \"noll_driver_alias_a.noll\" as a;\n"
+        "import \"noll_driver_alias_b.noll\" as b;\n"
+        "fn main() -> i32 {\n"
+        "    let p1: a.Point = a.Point { x: 2, y: 3 };\n"
+        "    let p2: b.Point = b.Point { x: 1, y: 2, z: 3 };\n"
+        "    let r: a.Res = a.make_sum(p1);\n"
+        "    let v: i64 = match r { a.Res.Ok(n) => n, a.Res.Err(e) => e };\n"
+        "    if (v + b.calc(p2) != 56) { return 1; }\n"
+        "    return 0;\n"
+        "}\n");
+    snprintf(exe_path, sizeof(exe_path), "%s.exe", modmain);
+    snprintf(cmd, sizeof(cmd), "%s %s -o %s", compiler, modmain, exe_path);
+    assert(run_command(cmd) == 0);
+    status = system(exe_path);
+    assert(status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    /* Calling private function from outside module must fail. */
+    write_text(modbad,
+        "import \"noll_driver_alias_a.noll\" as a;\n"
+        "fn main() -> i32 { return to_i32(a.secret(1)); }\n");
+    snprintf(cmd, sizeof(cmd), "%s check %s", compiler, modbad);
+    assert(run_command(cmd) != 0);
 }
 static void test_try(void){
     const char *compiler = find_compiler();
@@ -774,6 +810,41 @@ static void test_formatter_roundtrip(void){
     free(first);
     free(second);
 }
+static void test_defer(void){
+    const char *compiler = find_compiler();
+    assert(compiler != NULL);
+    /* LIFO order and return value evaluated before defer runs. */
+    compile_and_exit(compiler, "noll_driver_defer_lifo.noll",
+        "fn work(out: *i64) -> i64 {\n"
+        "    let acc: i64 = 1;\n"
+        "    defer *out = acc;\n"
+        "    defer acc = acc * 10;\n"
+        "    defer acc = acc + 2;\n"
+        "    return acc + 5;\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "    let side: i64 = 0;\n"
+        "    let ret: i64 = work(&side);\n"
+        "    if (ret != 6) { return 1; }\n"
+        "    if (side != 30) { return 2; }\n"
+        "    return 0;\n"
+        "}\n", 0);
+    /* Block-scoped defer + loop break/continue + alloc/free. */
+    compile_and_exit(compiler, "noll_driver_defer_loop.noll",
+        "fn main() -> i32 {\n"
+        "    let sum: i64 = 0;\n"
+        "    for i in 0..5 {\n"
+        "        let p: *u8 = alloc(16);\n"
+        "        defer free(p);\n"
+        "        if (i == 2) { continue; }\n"
+        "        if (i == 4) { break; }\n"
+        "        defer sum = sum + i + 1;\n"
+        "    }\n"
+        "    // i=0 (+1), i=1 (+2), i=2 (skipped before 2nd defer), i=3 (+4), i=4 (break) => 7\n"
+        "    if (sum != 7) { return 1; }\n"
+        "    return 0;\n"
+        "}\n", 0);
+}
 static void test_freestanding(void){
     const char *compiler = find_compiler();
     assert(compiler != NULL);
@@ -806,6 +877,7 @@ int main(void){
     test_match();
     test_modules();
     test_try();
+    test_defer();
     test_layout_matches_c();
     test_object_only_and_dumps();
     test_io_program();
