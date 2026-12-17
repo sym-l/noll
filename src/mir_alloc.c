@@ -495,7 +495,7 @@ static int phys_list_conflicts_with_graph(const MirFunctionInterference *graph, 
     }
     return 0;
 }
-static int find_free_physical(const MirRegisterPool *pool, const Interval *intervals, const size_t *active, size_t active_count, int kind, const Interval *current, const int *group_parent, int current_index, const MirFunctionInterference *graph, const int *phys_head, int prefer_callee){
+static int find_free_physical(const MirRegisterPool *pool, const Interval *intervals, const size_t *active, size_t active_count, int kind, const Interval *current, const int *group_parent, int current_index, const MirFunctionInterference *graph, const int *phys_head, const size_t *phys_active_count, int prefer_callee){
     kind = pool_kind_for(kind);
     for (int pass = 0; pass < 2; pass++){
         if (pass == 1 && !prefer_callee)
@@ -511,6 +511,7 @@ static int find_free_physical(const MirRegisterPool *pool, const Interval *inter
             if (prefer_callee && pass == 1 && pool->registers[p].callee_saved)
                 continue;
             int used = 0;
+            if (!(phys_active_count && phys_active_count[p] == 0))
             for (size_t a = 0; a < active_count; a++){
                 const Interval *other = &intervals[active[a]];
                 if (other->physical_index != (int)p)
@@ -569,6 +570,59 @@ static int compare_ints_alloc(const void *a, const void *b){
     int right = *(const int *)b;
     return (left > right) - (left < right);
 }
+typedef struct {
+    size_t *items;
+    size_t count;
+    size_t capacity;
+} IntervalHeap;
+static int interval_heap_push(IntervalHeap *heap, const Interval *intervals, int value){
+    if (heap->count == heap->capacity){
+        size_t next = heap->capacity ? heap->capacity * 2 : 64;
+        size_t *grown = realloc(heap->items, next * sizeof(*grown));
+        if (!grown)
+            return 0;
+        heap->items = grown;
+        heap->capacity = next;
+    }
+    size_t i = heap->count++;
+    heap->items[i] = (size_t)value;
+    while (i > 0){
+        size_t parent = (i - 1) / 2;
+        if (intervals[heap->items[parent]].end <= intervals[heap->items[i]].end)
+            break;
+        size_t tmp = heap->items[parent];
+        heap->items[parent] = heap->items[i];
+        heap->items[i] = tmp;
+        i = parent;
+    }
+    return 1;
+}
+static int interval_heap_pop(IntervalHeap *heap, const Interval *intervals){
+    if (!heap->count)
+        return -1;
+    int top = (int)heap->items[0];
+    heap->count--;
+    if (heap->count){
+        heap->items[0] = heap->items[heap->count];
+        size_t i = 0;
+        for (;;){
+            size_t left = i * 2 + 1;
+            size_t right = left + 1;
+            size_t smallest = i;
+            if (left < heap->count && intervals[heap->items[left]].end < intervals[heap->items[smallest]].end)
+                smallest = left;
+            if (right < heap->count && intervals[heap->items[right]].end < intervals[heap->items[smallest]].end)
+                smallest = right;
+            if (smallest == i)
+                break;
+            size_t tmp = heap->items[i];
+            heap->items[i] = heap->items[smallest];
+            heap->items[smallest] = tmp;
+            i = smallest;
+        }
+    }
+    return top;
+}
 static MirAllocStatus allocate_function(const MirModule *module, const MirFunction *function, const MirFunctionLiveness *live, const MirFunctionInterference *graph, const MirRegisterPool *pool, MirFunctionAllocation *out){
     memset(out, 0, sizeof(*out));
     out->function_id = function->id;
@@ -584,14 +638,22 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
     int *free_slots = NULL;
     int *group_parent = NULL;
     int *phys_head = NULL;
+    size_t *phys_active_count = NULL;
+    unsigned char *in_active = NULL;
     size_t free_count = 0;
     size_t free_capacity = 0;
     MirAllocStatus status = MIR_ALLOC_OK;
     if (!kinds || !intervals || !active || !spilled)
         status = MIR_ALLOC_OUT_OF_MEMORY;
+    if (status == MIR_ALLOC_OK){
+        in_active = calloc(count, sizeof(*in_active));
+        if (!in_active)
+            status = MIR_ALLOC_OUT_OF_MEMORY;
+    }
     if (status == MIR_ALLOC_OK && pool->register_count){
         phys_head = malloc(pool->register_count * sizeof(*phys_head));
-        if (!phys_head)
+        phys_active_count = calloc(pool->register_count, sizeof(*phys_active_count));
+        if (!phys_head || !phys_active_count)
             status = MIR_ALLOC_OUT_OF_MEMORY;
         else {
             for (size_t pi = 0; pi < pool->register_count; pi++)
@@ -857,18 +919,32 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         if (pool->registers[pi].callee_saved)
             pool_has_callee = 1;
     double profile_t1 = mir_profile_now();
+    IntervalHeap expiry_heap;
+    memset(&expiry_heap, 0, sizeof(expiry_heap));
     size_t active_count = 0;
     size_t spilled_count = 0;
     int next_spill = 0;
     for (size_t idx = 0; idx < count && status == MIR_ALLOC_OK; idx++){
         Interval *current = &intervals[idx];
-        for (size_t a = 0; a < active_count;){
-            if (intervals[active[a]].end <= current->start){
-                active[a] = active[active_count - 1];
-                active_count--;
-            } else {
-                a++;
+        while (expiry_heap.count){
+            int top_idx = (int)expiry_heap.items[0];
+            if (intervals[top_idx].end > current->start)
+                break;
+            interval_heap_pop(&expiry_heap, intervals);
+            if (in_active && in_active[top_idx]){
+                in_active[top_idx] = 0;
+                if (phys_active_count && intervals[top_idx].physical_index >= 0)
+                    phys_active_count[intervals[top_idx].physical_index]--;
             }
+        }
+        {
+            size_t kept = 0;
+            for (size_t a = 0; a < active_count; a++){
+                size_t candidate_idx = active[a];
+                if (in_active && in_active[candidate_idx])
+                    active[kept++] = candidate_idx;
+            }
+            active_count = kept;
         }
         for (size_t s = 0; s < spilled_count;){
             if (spilled[s].end <= current->start){
@@ -973,16 +1049,24 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
             }
         }
         if (physical < 0)
-            physical = find_free_physical(pool, intervals, active, active_count, current->kind, current, group_parent, (int)idx, graph, phys_head, current->crosses_call);
+            physical = find_free_physical(pool, intervals, active, active_count, current->kind, current, group_parent, (int)idx, graph, phys_head, phys_active_count, current->crosses_call);
         if (physical >= 0 && phys_list_conflicts_with_graph(graph, intervals, phys_head, physical, current, -1))
             physical = -1;
         if (physical >= 0){
             current->physical_index = physical;
+            if (phys_active_count)
+                phys_active_count[physical]++;
             if (phys_head){
                 current->next_on_phys = phys_head[physical];
                 phys_head[physical] = (int)idx;
             }
             active[active_count++] = idx;
+            if (in_active)
+                in_active[idx] = 1;
+            if (!interval_heap_push(&expiry_heap, intervals, (int)idx)){
+                status = MIR_ALLOC_OUT_OF_MEMORY;
+                break;
+            }
             continue;
         }
         /* Spill victim choice by remaining-use count (then
@@ -1042,10 +1126,16 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
         if (steal_victim){
             Interval *victim = &intervals[candidate];
             current->physical_index = victim->physical_index;
+            if (phys_active_count)
+                phys_active_count[current->physical_index]++;
             if (phys_head){
                 current->next_on_phys = phys_head[current->physical_index];
                 phys_head[current->physical_index] = (int)idx;
             }
+            if (phys_active_count)
+                phys_active_count[current->physical_index]--;
+            if (in_active)
+                in_active[candidate] = 0;
             victim->physical_index = -1;
             victim->spill_slot = slot;
             spilled[spilled_count].end = victim->end;
@@ -1059,6 +1149,10 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
                 }
             }
             active[active_count++] = idx;
+            if (in_active)
+                in_active[idx] = 1;
+            if (!interval_heap_push(&expiry_heap, intervals, (int)idx))
+                status = MIR_ALLOC_OUT_OF_MEMORY;
         } else {
             current->spill_slot = slot;
             spilled[spilled_count].end = current->end;
@@ -1108,6 +1202,9 @@ static MirAllocStatus allocate_function(const MirModule *module, const MirFuncti
     def_spans_free(&def_spans);
     free(group_parent);
     free(phys_head);
+    free(phys_active_count);
+    free(in_active);
+    free(expiry_heap.items);
     free(intervals);
     free(active);
     free(spilled);
