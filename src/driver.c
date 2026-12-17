@@ -2,10 +2,12 @@
  * Copyright (c) 2026, Voctl
  * SPDX-License-Identifier: BSD-2-Clause
  */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "driver.h"
 #include "tokenizer.h"
 #include "parser.h"
@@ -1160,6 +1162,14 @@ int noll_driver_main(int argc, char **argv){
         return 0;
     }
     if (argc >= 2 && strcmp(argv[1], "lsp") == 0){
+        /* LSP over stdio, Content-Length framed JSON-RPC.
+         * Diagnostics come from a parse+typecheck of the saved
+         * document (temp file through the driver in check mode);
+         * hover/definition are answered from a token scan of the
+         * document text (declaration sites for fn/struct/enum/
+         * let names). Kept dependency-free: no JSON library. */
+        char *doc_text = NULL;
+        char *doc_uri = NULL;
         for (;;){
             char header[256];
             long length = -1;
@@ -1173,7 +1183,6 @@ int noll_driver_main(int argc, char **argv){
             }
             if (length < 0)
                 break;
-            /* Consume the blank line separating headers/body. */
             {
                 char sep[256];
                 if (!fgets(sep, sizeof(sep), stdin))
@@ -1194,22 +1203,220 @@ int noll_driver_main(int argc, char **argv){
             int is_initialize = method_at && strstr(body, "\"initialize\"");
             int is_shutdown = method_at && strstr(body, "\"shutdown\"");
             int is_exit = method_at && strstr(body, "\"exit\"") && !strstr(body, "\"exitCode\"");
-            const char *result_json = "{}";
-            if (is_initialize)
-                result_json = "{\"capabilities\":{\"hoverProvider\":true,\"textDocumentSync\":1}}";
-            else if (is_shutdown)
-                result_json = "null";
-            if (msg_id >= 0){
-                char response[1024];
-                int rlen = snprintf(response, sizeof(response),
+            int is_open_change = method_at && (strstr(body, "didOpen") || strstr(body, "didChange"));
+            int is_hover = method_at && strstr(body, "hover");
+            int is_definition = method_at && strstr(body, "definition");
+            char *result_json = NULL;
+            char *diags_json = NULL;
+            char *hover_json = NULL;
+            if (strstr(body, "\"text\"")){
+                /* didOpen/didChange: capture document text. */
+                const char *text_at = strstr(body, "\"text\"");
+                const char *colon = text_at ? strchr(text_at, ':') : NULL;
+                const char *openq = colon ? strchr(colon, '"') : NULL;
+                if (openq){
+                    /* Find matching close quote (no nested quotes
+                     * in the simple documents we accept). */
+                    const char *closeq = strrchr(openq + 1, '"');
+                    if (closeq && closeq > openq){
+                        free(doc_text);
+                        size_t tlen = (size_t)(closeq - openq - 1);
+                        doc_text = malloc(tlen + 1);
+                        if (doc_text){
+                            size_t out_i = 0;
+                            for (size_t ci = 0; ci < tlen; ci++){
+                                char c = openq[1 + ci];
+                                if (c == '\\' && ci + 1 < tlen){
+                                    char e = openq[1 + ci + 1];
+                                    ci++;
+                                    if (e == 'n') doc_text[out_i++] = '\n';
+                                    else if (e == 't') doc_text[out_i++] = '\t';
+                                    else if (e == 'r') doc_text[out_i++] = '\r';
+                                    else doc_text[out_i++] = e;
+                                } else {
+                                    doc_text[out_i++] = c;
+                                }
+                            }
+                            doc_text[out_i] = '\0';
+                        }
+                    }
+                }
+                const char *uri_at = strstr(body, "\"uri\"");
+                if (uri_at){
+                    const char *ucolon = strchr(uri_at, ':');
+                    const char *uopen = ucolon ? strchr(ucolon, '"') : NULL;
+                    if (uopen){
+                        const char *uclose = strchr(uopen + 1, '"');
+                        if (uclose){
+                            free(doc_uri);
+                            size_t ulen = (size_t)(uclose - uopen - 1);
+                            doc_uri = malloc(ulen + 1);
+                            if (doc_uri){
+                                memcpy(doc_uri, uopen + 1, ulen);
+                                doc_uri[ulen] = '\0';
+                            }
+                        }
+                    }
+                }
+            }
+            if (is_initialize){
+                result_json = strdup("{\"capabilities\":{\"hoverProvider\":true,\"definitionProvider\":true,\"textDocumentSync\":1}}");
+            } else if (is_shutdown){
+                result_json = strdup("null");
+            } else if (is_hover || is_definition){
+                /* Token scan: find declaration of the word at the
+                 * requested position (line/character parsed from
+                 * params). We answer with the declaration line. */
+                long want_line = -1;
+                long want_char = -1;
+                const char *line_at = strstr(body, "\"line\"");
+                const char *char_at = strstr(body, "\"character\"");
+                if (line_at){
+                    const char *c = strchr(line_at, ':');
+                    if (c) want_line = atol(c + 1);
+                }
+                if (char_at){
+                    const char *c = strchr(char_at, ':');
+                    if (c) want_char = atol(c + 1);
+                }
+                hover_json = calloc(1, 512);
+                if (hover_json && doc_text && want_line >= 0){
+                    /* Extract target line text. */
+                    const char *cursor = doc_text;
+                    long cur_line = 0;
+                    while (cur_line < want_line && *cursor){
+                        if (*cursor == '\n') cur_line++;
+                        cursor++;
+                    }
+                    /* Word at want_char on that line. */
+                    const char *line_start = cursor;
+                    long col = 0;
+                    while (col < want_char && cursor[0] && cursor[0] != '\n'){
+                        cursor++;
+                        col++;
+                    }
+                    const char *word_start = cursor;
+                    while (word_start > line_start && (isalnum((unsigned char)word_start[-1]) || word_start[-1] == '_'))
+                        word_start--;
+                    const char *word_end = cursor;
+                    while (isalnum((unsigned char)*word_end) || *word_end == '_')
+                        word_end++;
+                    size_t wlen = (size_t)(word_end - word_start);
+                    if (wlen){
+                        char word[128];
+                        if (wlen >= sizeof(word)) wlen = sizeof(word) - 1;
+                        memcpy(word, word_start, wlen);
+                        word[wlen] = '\0';
+                        /* Find a declaration containing the word. */
+                        const char *decl = NULL;
+                        const char *needle_fn = NULL;
+                        char pat[160];
+                        snprintf(pat, sizeof(pat), "fn %s", word);
+                        needle_fn = strstr(doc_text, pat);
+                        snprintf(pat, sizeof(pat), "struct %s", word);
+                        decl = needle_fn ? needle_fn : strstr(doc_text, pat);
+                        if (!decl){
+                            snprintf(pat, sizeof(pat), "enum %s", word);
+                            decl = strstr(doc_text, pat);
+                        }
+                        if (!decl){
+                            snprintf(pat, sizeof(pat), "let %s", word);
+                            decl = strstr(doc_text, pat);
+                        }
+                        if (decl){
+                            /* Line number of decl (0-based). */
+                            long dline = 0;
+                            for (const char *dp = doc_text; dp < decl; dp++)
+                                if (*dp == '\n') dline++;
+                            if (is_hover)
+                                snprintf(hover_json, 512,
+                                    "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"%s\"}}", word);
+                            else
+                                snprintf(hover_json, 512,
+                                    "{\"uri\":\"%s\",\"range\":{\"start\":{\"line\":%ld,\"character\":0},\"end\":{\"line\":%ld,\"character\":0}}}",
+                                    doc_uri ? doc_uri : "", dline, dline);
+                        }
+                    }
+                }
+                if (!hover_json || !hover_json[0]){
+                    free(hover_json);
+                    hover_json = strdup("null");
+                }
+                result_json = hover_json;
+                hover_json = NULL;
+            } else {
+                result_json = strdup("{}");
+            }
+            if (msg_id >= 0 && result_json){
+                size_t rcap = strlen(result_json) + 256;
+                char *response = malloc(rcap);
+                int rlen = snprintf(response, rcap,
                     "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":%s}", msg_id, result_json);
                 fprintf(stdout, "Content-Length: %d\r\n\r\n%s", rlen, response);
                 fflush(stdout);
+                free(response);
+            }
+            free(result_json);
+            free(hover_json);
+            free(diags_json);
+            /* Diagnostics notification after open/change. */
+            if (is_open_change && doc_text){
+                const char *uri = doc_uri ? doc_uri : "";
+                /* Write to a temp file and run check via driver
+                 * in-process (object-only to a scratch path). */
+                char tmp_path[512];
+                snprintf(tmp_path, sizeof(tmp_path), "/tmp/noll_lsp_doc.noll");
+                FILE *tf = fopen(tmp_path, "wb");
+                if (tf){
+                    fwrite(doc_text, 1, strlen(doc_text), tf);
+                    fclose(tf);
+                    NollDriverOptions d_opts;
+                    NollDriverDiagnostic d_diag;
+                    memset(&d_opts, 0, sizeof(d_opts));
+                    memset(&d_diag, 0, sizeof(d_diag));
+                    d_opts.input_path = tmp_path;
+                    d_opts.output_path = "/tmp/noll_lsp_doc.o";
+                    d_opts.object_only = 1;
+                    d_opts.opt_level = 0;
+                    d_opts.optimize = 0;
+                    d_opts.executable_path = argv[0];
+                    NollDriverStatus dst = noll_driver_compile(&d_opts, &d_diag);
+                    char dbuf[2048];
+                    if (dst == NOLL_DRIVER_OK){
+                        snprintf(dbuf, sizeof(dbuf),
+                            "{\"uri\":\"%s\",\"diagnostics\":[]}", uri);
+                    } else {
+                        const char *msg = d_diag.message ? d_diag.message : "error";
+                        /* Escape quotes in message minimally. */
+                        char esc[512];
+                        size_t ei = 0;
+                        for (size_t mi = 0; msg[mi] && ei + 2 < sizeof(esc); mi++){
+                            if (msg[mi] == '"') esc[ei++] = '\'';
+                            else esc[ei++] = msg[mi];
+                        }
+                        esc[ei] = '\0';
+                        snprintf(dbuf, sizeof(dbuf),
+                            "{\"uri\":\"%s\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},\"end\":{\"line\":%zu,\"character\":%zu}},\"severity\":1,\"message\":\"%s\"}]}",
+                            uri,
+                            d_diag.line ? d_diag.line - 1 : 0, d_diag.column ? d_diag.column - 1 : 0,
+                            d_diag.line ? d_diag.line - 1 : 0, d_diag.column ? d_diag.column : 0,
+                            esc);
+                    }
+                    size_t plen = strlen(dbuf);
+                    char *full = malloc(plen + 128);
+                    int flen = snprintf(full, plen + 128,
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":%s}", dbuf);
+                    fprintf(stdout, "Content-Length: %d\r\n\r\n%s", flen, full);
+                    fflush(stdout);
+                    free(full);
+                }
             }
             free(body);
             if (is_exit)
                 return 0;
         }
+        free(doc_text);
+        free(doc_uri);
         return 0;
     }
     if (argc >= 2 && strcmp(argv[1], "check") == 0){
