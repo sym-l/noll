@@ -341,6 +341,8 @@ static SemanticStatus analyze_stmt(const Stmt *stmt, Environment *scope, int in_
     case STMT_BREAK:
     case STMT_CONTINUE:
         return SEMANTIC_OK;
+    case STMT_DEFER:
+        return analyze_stmt(stmt->as.defer_stmt.stmt, scope, in_function, diag, function_name);
     case STMT_RETURN: {
         if (!in_function){
             diag_set_stmt(diag, SEMANTIC_INVALID_RETURN, stmt, function_name);

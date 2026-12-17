@@ -622,6 +622,15 @@ static Stmt *clone_stmt(const Stmt *stmt){
     case STMT_CONTINUE:
         copy = stmt_continue();
         break;
+    case STMT_DEFER: {
+        Stmt *inner = clone_stmt(stmt->as.defer_stmt.stmt);
+        if (!inner)
+            return NULL;
+        copy = stmt_defer(inner);
+        if (!copy)
+            stmt_free(inner);
+        break;
+    }
     case STMT_RETURN: {
         Expr *value = NULL;
         if (stmt->as.return_statement.value){

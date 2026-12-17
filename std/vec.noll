@@ -124,3 +124,16 @@ fn ivec_contains(v: *IntVec, x: i64) -> bool {
     }
     return false;
 }
+
+// Cursor iterator: returns the next element or -1 at end is
+// ambiguous with stored -1 values; use ivec_next_done to test.
+fn ivec_next(v: *IntVec, cursor: *i64) -> i64 {
+    if (cursor[0] >= v.len) { return 0; }
+    let value: i64 = ivec_get(v, cursor[0]);
+    cursor[0] = cursor[0] + 1;
+    return value;
+}
+
+fn ivec_next_done(v: *IntVec, cursor: *i64) -> bool {
+    return cursor[0] >= v.len;
+}

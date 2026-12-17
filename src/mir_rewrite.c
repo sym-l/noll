@@ -1933,6 +1933,7 @@ static MirRewriteStatus mir_rewrite_impl(const MirModule *module, const MirRegis
         return MIR_REWRITE_INVALID_MODULE;
     double profile_rw_t0 = mir_profile_now_rw();
     MirAllocStatus validated = mir_allocation_validate_precomputed(module, pool, allocation, live, graph);
+    if (validated != MIR_ALLOC_OK) fprintf(stderr, "RWVAL=%d\n", (int)validated);
     if (mir_profile_enabled_rw()) fprintf(stderr, "mir_rewrite analyses_validate ms=%.3f\n", (mir_profile_now_rw() - profile_rw_t0) * 1e3);
     double profile_rw_t1 = mir_profile_now_rw();
     if (validated == MIR_ALLOC_OUT_OF_MEMORY){

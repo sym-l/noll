@@ -32,3 +32,91 @@ extern "C" fn puts(s: *const char) -> i32;
 fn print_line(s: *const char) -> i32 {
     return puts(s);
 }
+
+// Owned string: heap buffer + explicit length (embedded NULs ok).
+struct String {
+    data: *u8,
+    len: i64,
+}
+
+fn string_from_cstr(s: *const char) -> String {
+    let n: i64 = str_len(s);
+    let buf: *u8 = alloc(n + 1);
+    if (buf == null) { return String { data: null, len: 0 }; }
+    str_copy(buf, s);
+    return String { data: buf, len: n };
+}
+
+fn string_free(s: *String) -> void {
+    free(s.data);
+    s.data = null;
+    s.len = 0;
+}
+
+// Length-prefixed view into existing bytes (no copy, no ownership).
+struct StrSlice {
+    data: *u8,
+    len: i64,
+}
+
+fn string_slice(s: *String, start: i64, len: i64) -> StrSlice {
+    if (start < 0) { start = 0; }
+    if (start > s.len) { start = s.len; }
+    if (len < 0 || start + len > s.len) { len = s.len - start; }
+    return StrSlice { data: ptr_add(s.data, start), len: len };
+}
+
+fn slice_eq_cstr(sl: StrSlice, s: *const char) -> bool {
+    if (sl.len != str_len(s)) { return false; }
+    let i: i64 = 0;
+    while (i < sl.len) {
+        if (sl.data[i] != to_u8(to_i64(s[i]))) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// UTF-8 codepoint iteration: returns the codepoint at byte i and
+// advances i by its encoded length (1..4). Invalid bytes yielded
+// as -1 with i advanced by 1.
+fn utf8_next(s: *const char, i: *i64) -> i64 {
+    let b0: i64 = to_i64(to_u8(to_i64(s[i[0]])));
+    if (b0 < 128) { i[0] = i[0] + 1; return b0; }
+    if (b0 >= 194 && b0 < 224) {
+        let b1: i64 = to_i64(to_u8(to_i64(s[i[0] + 1])));
+        if (b1 < 128 || b1 >= 192) { i[0] = i[0] + 1; return -1; }
+        i[0] = i[0] + 2;
+        return (b0 % 32) * 64 + (b1 % 64);
+    }
+    if (b0 >= 224 && b0 < 240) {
+        let b1: i64 = to_i64(to_u8(to_i64(s[i[0] + 1])));
+        let b2: i64 = to_i64(to_u8(to_i64(s[i[0] + 2])));
+        if ((b1 < 128 || b1 >= 192) || (b2 < 128 || b2 >= 192)) { i[0] = i[0] + 1; return -1; }
+        i[0] = i[0] + 3;
+        return (b0 % 16) * 4096 + (b1 % 64) * 64 + (b2 % 64);
+    }
+    if (b0 >= 240 && b0 < 248) {
+        let b1: i64 = to_i64(to_u8(to_i64(s[i[0] + 1])));
+        let b2: i64 = to_i64(to_u8(to_i64(s[i[0] + 2])));
+        let b3: i64 = to_i64(to_u8(to_i64(s[i[0] + 3])));
+        if ((b1 < 128 || b1 >= 192) || (b2 < 128 || b2 >= 192) || (b3 < 128 || b3 >= 192)) { i[0] = i[0] + 1; return -1; }
+        i[0] = i[0] + 4;
+        return (b0 % 8) * 262144 + (b1 % 64) * 4096 + (b2 % 64) * 64 + (b3 % 64);
+    }
+    i[0] = i[0] + 1;
+    return -1;
+}
+
+// String iterator: UTF-8 codepoints via utf8_next above.
+// Usage: let i: i64 = 0; while (s[i] != '\0') { let cp: i64 = utf8_next(s, &i); ... }
+fn str_codepoint_count(s: *const char) -> i64 {
+    let i: i64 = 0;
+    let n: i64 = 0;
+    while (s[i] != '\0') {
+        let before: i64 = i;
+        let cp: i64 = utf8_next(s, &i);
+        if (cp == -1 && i == before) { i = i + 1; }
+        n = n + 1;
+    }
+    return n;
+}

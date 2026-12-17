@@ -100,7 +100,8 @@ typedef enum {
     STMT_RETURN,
     STMT_FOR,
     STMT_BREAK,
-    STMT_CONTINUE
+    STMT_CONTINUE,
+    STMT_DEFER
 } StmtKind;
 typedef struct Stmt Stmt;
 struct Stmt {
@@ -108,7 +109,11 @@ struct Stmt {
     size_t line;
     size_t column;
     int is_import;
+    int is_pub;
+    int is_private;
+    int module_id;
     char *import_path;
+    char *import_alias;
     union {
         Expr *expression;
         struct {
@@ -158,6 +163,9 @@ struct Stmt {
             int is_enum;
             NollType underlying;
         } aggregate;
+        struct {
+            Stmt *stmt;
+        } defer_stmt;
         struct {
             Expr *condition;
             Stmt *body;
@@ -209,5 +217,6 @@ Stmt *stmt_return(Expr *value);
 Stmt *stmt_for(Stmt *init, Expr *condition, Stmt *step, Stmt *body);
 Stmt *stmt_break(void);
 Stmt *stmt_continue(void);
+Stmt *stmt_defer(Stmt *body);
 void stmt_free(Stmt *stmt);
 #endif

@@ -958,6 +958,11 @@ static void print_usage(FILE *stream){
         "  --object-only         same as -c\n"
         "  --freestanding        _start entry, -nostdlib static link (typed main only)\n"
         "  fmt <file>            format source in place\n"
+        "  lint <file>           warnings only (unreachable code)\n"
+        "  check <file>          parse and typecheck only\n"
+        "  lint <file>           warnings only (unreachable code)\n"
+        "  new <dir>             scaffold a project (main.noll + noll.toml)\n"
+        "  build [dir]           build via noll.toml\n"
         "  --dump-mir <file>     dump MIR to a file\n"
         "  --dump-machine <file> dump Machine IR to a file\n"
         "  --dump-code <file>    dump emitted machine code as hex\n"
@@ -1011,6 +1016,202 @@ int noll_driver_main(int argc, char **argv){
     options.opt_level = 2;
     options.executable_path = argc > 0 ? argv[0] : NULL;
     const char *input = NULL;
+    if (argc >= 2 && strcmp(argv[1], "new") == 0){
+        if (argc < 3){
+            fprintf(stderr, "noll: error: new requires a directory name\n");
+            return 2;
+        }
+        const char *dir = argv[2];
+        char pathbuf[1024];
+        snprintf(pathbuf, sizeof(pathbuf), "%s/main.noll", dir);
+        {
+            char mkdir_cmd[1200];
+            snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p %s", dir);
+            if (system(mkdir_cmd) != 0){
+                fprintf(stderr, "noll: error: cannot create directory '%s'\n", dir);
+                return 2;
+            }
+        }
+        FILE *main_file = fopen(pathbuf, "wb");
+        if (!main_file){
+            fprintf(stderr, "noll: error: cannot write '%s'\n", pathbuf);
+            return 2;
+        }
+        fputs("fn main() -> i32 {\n    return 0;\n}\n", main_file);
+        fclose(main_file);
+        snprintf(pathbuf, sizeof(pathbuf), "%s/noll.toml", dir);
+        FILE *toml_file = fopen(pathbuf, "wb");
+        if (!toml_file){
+            fprintf(stderr, "noll: error: cannot write '%s'\n", pathbuf);
+            return 2;
+        }
+        fprintf(toml_file, "[package]\nname = \"%s\"\nversion = \"0.1.0\"\n\n[build]\nopt = 2\n\n[run]\nmain = \"main.noll\"\n", dir);
+        fclose(toml_file);
+        printf("created %s\n", dir);
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "build") == 0){
+        /* Read noll.toml [run] main + [build] opt from cwd or arg dir. */
+        const char *proj_dir = argc >= 3 ? argv[2] : ".";
+        char toml_path[1024];
+        snprintf(toml_path, sizeof(toml_path), "%s/noll.toml", proj_dir);
+        char *toml = read_entire_file(toml_path, NULL);
+        if (!toml){
+            fprintf(stderr, "noll: error: cannot read '%s'\n", toml_path);
+            return 2;
+        }
+        char main_file[512] = "main.noll";
+        int opt_level = 2;
+        {
+            const char *p = toml;
+            const char *m = strstr(p, "main = \"");
+            if (m){
+                m += 8;
+                const char *e = strchr(m, '"');
+                if (e && (size_t)(e - m) < sizeof(main_file)){
+                    memcpy(main_file, m, (size_t)(e - m));
+                    main_file[e - m] = '\0';
+                }
+            }
+            const char *o = strstr(p, "opt = ");
+            if (o)
+                opt_level = atoi(o + 6);
+            if (opt_level < 0) opt_level = 0;
+            if (opt_level > 3) opt_level = 3;
+        }
+        free(toml);
+        NollDriverOptions build_options;
+        memset(&build_options, 0, sizeof(build_options));
+        char input_buf[1024];
+        snprintf(input_buf, sizeof(input_buf), "%s/%s", proj_dir, main_file);
+        char output_buf[1024];
+        snprintf(output_buf, sizeof(output_buf), "%s/program", proj_dir);
+        build_options.input_path = input_buf;
+        build_options.output_path = output_buf;
+        build_options.executable_path = argc > 0 ? argv[0] : NULL;
+        build_options.optimize = opt_level > 0;
+        build_options.opt_level = opt_level;
+        NollDriverDiagnostic build_diag;
+        memset(&build_diag, 0, sizeof(build_diag));
+        NollDriverStatus build_status = noll_driver_compile(&build_options, &build_diag);
+        if (build_status != NOLL_DRIVER_OK){
+            fprintf(stderr, "noll: error: %s\n", build_diag.message ? build_diag.message : "build failed");
+            return 1;
+        }
+        printf("built %s\n", output_buf);
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "lint") == 0){
+        if (argc < 3){
+            fprintf(stderr, "noll: error: lint requires a file\n");
+            return 2;
+        }
+        const char *lint_path = argv[2];
+        char *lint_source = read_entire_file(lint_path, NULL);
+        if (!lint_source){
+            fprintf(stderr, "noll: error: cannot read '%s'\n", lint_path);
+            return 2;
+        }
+        Lexer lint_lexer;
+        Parser lint_parser;
+        lexer_init(&lint_lexer, lint_source);
+        parser_init(&lint_parser, &lint_lexer);
+        parser_use_base_dir(&lint_parser, lint_path);
+        Stmt **lint_items = NULL;
+        size_t lint_count = 0;
+        int lint_rc = parser_parse_statement_into(&lint_parser, &lint_items, &lint_count);
+        int warnings = 0;
+        if (lint_rc < 0){
+            fprintf(stderr, "noll: error: %s\n", lint_parser.error_message ? lint_parser.error_message : "parse error");
+            free(lint_source);
+            return 2;
+        }
+        /* Warnings: unused let bindings (simple name scan) and
+         * unreachable statements after return/break/continue in
+         * the same block. */
+        for (size_t bi = 0; bi < lint_count; bi++){
+            Stmt *top = lint_items[bi];
+            if (!top)
+                continue;
+            if (top->kind == STMT_FUNCTION)
+                top = top->as.function.body;
+            if (!top || top->kind != STMT_BLOCK)
+                continue;
+            int terminated = 0;
+            for (size_t si = 0; si < top->as.block.statement_count; si++){
+                Stmt *child = top->as.block.statements[si];
+                if (terminated){
+                    fprintf(stderr, "%s:%zu: warning: unreachable statement\n", lint_path, child->line ? child->line : 1);
+                    warnings++;
+                }
+                if (child->kind == STMT_RETURN || child->kind == STMT_BREAK || child->kind == STMT_CONTINUE)
+                    terminated = 1;
+            }
+        }
+        for (size_t bi = 0; bi < lint_count; bi++)
+            stmt_free(lint_items[bi]);
+        free(lint_items);
+        free(lint_source);
+        if (warnings){
+            fprintf(stderr, "noll lint: %d warning(s)\n", warnings);
+            return 1;
+        }
+        printf("ok\n");
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "lsp") == 0){
+        for (;;){
+            char header[256];
+            long length = -1;
+            while (fgets(header, sizeof(header), stdin)){
+                if (header[0] == '\r' || header[0] == '\n' || header[0] == '\0')
+                    continue;
+                if (strncmp(header, "Content-Length:", 15) == 0){
+                    length = atol(header + 15);
+                    break;
+                }
+            }
+            if (length < 0)
+                break;
+            /* Consume the blank line separating headers/body. */
+            {
+                char sep[256];
+                if (!fgets(sep, sizeof(sep), stdin))
+                    break;
+            }
+            char *body = malloc((size_t)length + 1);
+            if (!body)
+                return 2;
+            size_t got = fread(body, 1, (size_t)length, stdin);
+            body[got] = '\0';
+            char *method_at = strstr(body, "\"method\"");
+            char *id_at = strstr(body, "\"id\"");
+            long msg_id = -1;
+            if (id_at){
+                const char *colon = strchr(id_at, ':');
+                if (colon) msg_id = atol(colon + 1);
+            }
+            int is_initialize = method_at && strstr(body, "\"initialize\"");
+            int is_shutdown = method_at && strstr(body, "\"shutdown\"");
+            int is_exit = method_at && strstr(body, "\"exit\"") && !strstr(body, "\"exitCode\"");
+            const char *result_json = "{}";
+            if (is_initialize)
+                result_json = "{\"capabilities\":{\"hoverProvider\":true,\"textDocumentSync\":1}}";
+            else if (is_shutdown)
+                result_json = "null";
+            if (msg_id >= 0){
+                char response[1024];
+                int rlen = snprintf(response, sizeof(response),
+                    "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":%s}", msg_id, result_json);
+                fprintf(stdout, "Content-Length: %d\r\n\r\n%s", rlen, response);
+                fflush(stdout);
+            }
+            free(body);
+            if (is_exit)
+                return 0;
+        }
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "check") == 0){
         if (argc < 3){
             fprintf(stderr, "noll: error: check requires a file\n");

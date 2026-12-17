@@ -26,6 +26,9 @@ typedef struct {
     char error_buffer[192];
     char *base_dir;
     ImportStack *imports;
+    const char *module_prefix;
+    char module_aliases[64][64];
+    size_t module_alias_count;
 } Parser;
 
 void parser_init(Parser *parser, Lexer *lexer);

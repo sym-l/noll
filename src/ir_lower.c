@@ -542,6 +542,11 @@ typedef struct {
 } SharedState;
 
 typedef struct {
+    const Stmt *stmt;
+    int block_depth;
+    int loop_depth;
+} DeferEntry;
+typedef struct {
     IrModule *module;
     size_t function_index;
     int next_temp;
@@ -557,7 +562,12 @@ typedef struct {
     int next_label;
     int loop_break_labels[128];
     int loop_continue_labels[128];
+    int loop_defer_base[128];
     int loop_depth;
+    int block_depth;
+    DeferEntry *defers;
+    size_t defer_count;
+    size_t defer_capacity;
     int next_variable_id;
     int result_temp;
     int function_id;
@@ -1032,6 +1042,38 @@ static int emit_aggregate_return_copy(Lowerer *ctx, int value_address);
 static int emit_int_binary(Lowerer *ctx, BinaryOp op, int left, int right);
 static void emit_store_mem(Lowerer *ctx, int address, int value, int kind);
 static void lower_stmt(Lowerer *ctx, const Stmt *stmt);
+static void defer_push(Lowerer *ctx, const Stmt *stmt){
+    if (!ctx || !stmt)
+        return;
+    if (ctx->defer_count == ctx->defer_capacity){
+        size_t next = ctx->defer_capacity ? ctx->defer_capacity * 2 : 8;
+        DeferEntry *items = realloc(ctx->defers, next * sizeof(*items));
+        if (!items){
+            ctx->status = IR_LOWER_OUT_OF_MEMORY;
+            return;
+        }
+        ctx->defers = items;
+        ctx->defer_capacity = next;
+    }
+    ctx->defers[ctx->defer_count].stmt = stmt;
+    ctx->defers[ctx->defer_count].block_depth = ctx->block_depth;
+    ctx->defers[ctx->defer_count].loop_depth = ctx->loop_depth;
+    ctx->defer_count++;
+}
+static void defer_emit_down_to(Lowerer *ctx, size_t target_count){
+    if (!ctx || ctx->defer_count <= target_count || ctx->status != IR_LOWER_OK)
+        return;
+    int saved_result = ctx->result_temp;
+    int dummy = new_temp(ctx);
+    if (dummy < 0)
+        return;
+    ctx->result_temp = dummy;
+    for (size_t i = ctx->defer_count; i > target_count && ctx->status == IR_LOWER_OK; ){
+        i--;
+        lower_stmt(ctx, ctx->defers[i].stmt);
+    }
+    ctx->result_temp = saved_result;
+}
 static void finish_function(Lowerer *ctx);
 static int lower_number_value(const Expr *expr, double *value){
     char *end = NULL;
@@ -2433,6 +2475,9 @@ static void lower_expr(Lowerer *ctx, const Expr *expr, int *result){
                     return;
             }
             if (emit_aggregate_return_copy(ctx, out_address) < 0)
+                return;
+            defer_emit_down_to(ctx, 0);
+            if (ctx->status != IR_LOWER_OK)
                 return;
             int zero_ret = emit_int_const(ctx, 0);
             if (zero_ret < 0)
@@ -4242,6 +4287,8 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
         ctx->predeclared_capacity = 0;
         int var_entered = 0;
         int func_entered = 0;
+        size_t defer_mark = ctx->defer_count;
+        ctx->block_depth++;
         scope_enter(ctx);
         if (ctx->status == IR_LOWER_OK){
             var_entered = 1;
@@ -4300,6 +4347,9 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
         }
         for (size_t i = 0; ctx->status == IR_LOWER_OK && i < stmt->as.block.statement_count; i++)
             lower_stmt(ctx, stmt->as.block.statements[i]);
+        defer_emit_down_to(ctx, defer_mark);
+        ctx->defer_count = defer_mark;
+        ctx->block_depth--;
         if (func_entered)
             fscope_exit(ctx);
         if (var_entered)
@@ -4338,6 +4388,9 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
                 return;
             if (emit_aggregate_return_copy(ctx, value) < 0)
                 return;
+            defer_emit_down_to(ctx, 0);
+            if (ctx->status != IR_LOWER_OK)
+                return;
             int zero = emit_int_const(ctx, 0);
             if (zero < 0)
                 return;
@@ -4355,6 +4408,9 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
         if (ctx->status != IR_LOWER_OK)
             return;
         value = emit_wrap_to(ctx, value, ctx->return_scalar);
+        if (ctx->status != IR_LOWER_OK)
+            return;
+        defer_emit_down_to(ctx, 0);
         if (ctx->status != IR_LOWER_OK)
             return;
         IrInstruction *instruction = make_instruction(IR_RETURN);
@@ -4425,6 +4481,7 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
         }
         ctx->loop_break_labels[ctx->loop_depth] = label_exit;
         ctx->loop_continue_labels[ctx->loop_depth] = label_condition;
+        ctx->loop_defer_base[ctx->loop_depth] = (int)ctx->defer_count;
         ctx->loop_depth++;
         lower_stmt(ctx, stmt->as.while_statement.body);
         ctx->loop_depth--;
@@ -4467,6 +4524,7 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
         emit_label(ctx, label_body);
         ctx->loop_break_labels[ctx->loop_depth] = label_exit;
         ctx->loop_continue_labels[ctx->loop_depth] = label_step;
+        ctx->loop_defer_base[ctx->loop_depth] = (int)ctx->defer_count;
         ctx->loop_depth++;
         lower_stmt(ctx, stmt->as.for_statement.body);
         ctx->loop_depth--;
@@ -4487,6 +4545,9 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
             ctx->status = IR_LOWER_INVALID_AST;
             return;
         }
+        defer_emit_down_to(ctx, (size_t)ctx->loop_defer_base[ctx->loop_depth - 1]);
+        if (ctx->status != IR_LOWER_OK)
+            return;
         emit_jump(ctx, ctx->loop_break_labels[ctx->loop_depth - 1]);
         return;
     case STMT_CONTINUE:
@@ -4494,7 +4555,13 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
             ctx->status = IR_LOWER_INVALID_AST;
             return;
         }
+        defer_emit_down_to(ctx, (size_t)ctx->loop_defer_base[ctx->loop_depth - 1]);
+        if (ctx->status != IR_LOWER_OK)
+            return;
         emit_jump(ctx, ctx->loop_continue_labels[ctx->loop_depth - 1]);
+        return;
+    case STMT_DEFER:
+        defer_push(ctx, stmt->as.defer_stmt.stmt);
         return;
     case STMT_EXTERN: {
         if (!stmt->as.function.name || !stmt->as.function.name[0]){
@@ -4698,6 +4765,7 @@ static void lower_stmt(Lowerer *ctx, const Stmt *stmt){
         }
         free(child.captures);
         free(child.temp_kinds);
+        free(child.defers);
         if (child.scope)
             scope_exit(&child);
         if (func_scope_entered)
@@ -4813,6 +4881,7 @@ IrLowerStatus ir_lower_statement_diag(const Stmt *statement, IrModule **result, 
     scope_free_chain(ctx.scope);
     fscope_free_chain(ctx.fscope);
     free(ctx.temp_kinds);
+    free(ctx.defers);
     for (size_t i = 0; i < shared->extern_count; i++)
         free(shared->extern_names[i]);
     free(shared->extern_names);

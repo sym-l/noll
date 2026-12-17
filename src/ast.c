@@ -472,6 +472,14 @@ Stmt *stmt_continue(void){
     stmt->kind = STMT_CONTINUE;
     return stmt;
 }
+Stmt *stmt_defer(Stmt *body){
+    Stmt *stmt = calloc(1, sizeof(*stmt));
+    if (!stmt)
+        return NULL;
+    stmt->kind = STMT_DEFER;
+    stmt->as.defer_stmt.stmt = body;
+    return stmt;
+}
 Stmt *stmt_return(Expr *value){
     Stmt *stmt = calloc(1, sizeof(*stmt));
     if (!stmt)
@@ -484,6 +492,7 @@ void stmt_free(Stmt *stmt){
     if (!stmt)
         return;
     free(stmt->import_path);
+    free(stmt->import_alias);
     switch (stmt->kind){
     case STMT_EXPRESSION:
         expr_free(stmt->as.expression);
@@ -525,6 +534,9 @@ void stmt_free(Stmt *stmt){
         break;
     case STMT_BREAK:
     case STMT_CONTINUE:
+        break;
+    case STMT_DEFER:
+        stmt_free(stmt->as.defer_stmt.stmt);
         break;
     case STMT_ASSIGN_DEREF:
         expr_free(stmt->as.assign_deref.pointer);

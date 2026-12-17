@@ -294,6 +294,12 @@ const NollNominal *noll_types_nominal(int id){
         return NULL;
     return &nominal_registry[id];
 }
+void noll_types_set_visibility(int id, int is_private, int module_id){
+    if (id < 0 || (size_t)id >= nominal_count)
+        return;
+    nominal_registry[id].is_private = is_private ? 1 : 0;
+    nominal_registry[id].module_id = module_id;
+}
 int noll_types_define(int id, int is_union, int is_enum, NollType underlying, NollField *fields, size_t field_count){
     if (id < 0 || (size_t)id >= nominal_count)
         return 0;

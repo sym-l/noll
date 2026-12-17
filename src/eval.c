@@ -1792,10 +1792,27 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
                 }
             }
         }
+        const Stmt **defers = NULL;
+        size_t defer_count = 0;
+        size_t defer_cap = 0;
         for (size_t i = 0; status == EVAL_OK && i < stmt->as.block.statement_count; i++){
             const Stmt *child = stmt->as.block.statements[i];
             if (child && child->kind == STMT_FUNCTION)
                 continue;
+            if (child && child->kind == STMT_DEFER){
+                if (defer_count == defer_cap){
+                    size_t next = defer_cap ? defer_cap * 2 : 4;
+                    const Stmt **grown = realloc(defers, next * sizeof(*grown));
+                    if (!grown){
+                        status = EVAL_OUT_OF_MEMORY;
+                        break;
+                    }
+                    defers = grown;
+                    defer_cap = next;
+                }
+                defers[defer_count++] = child->as.defer_stmt.stmt;
+                continue;
+            }
             child_result = 0.0;
             status = eval_statement_node(child, &local, &child_result, depth + 1);
             if (status != EVAL_OK)
@@ -1804,6 +1821,13 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
                 child->kind == STMT_IF || child->kind == STMT_ASSIGN || child->kind == STMT_WHILE)
                 block_result = child_result;
         }
+        for (size_t di = defer_count; di > 0; di--){
+            double dummy = 0.0;
+            EvalStatus ds = eval_statement_node(defers[di - 1], &local, &dummy, depth + 1);
+            if (ds != EVAL_OK && status == EVAL_OK)
+                status = ds;
+        }
+        free(defers);
         environment_free(&local);
         if (status == EVAL_RETURN){
             *result = child_result;
@@ -2046,6 +2070,9 @@ static EvalStatus eval_statement_node(const Stmt *stmt, Environment *env, double
     case STMT_CONTINUE:
         *result = 0.0;
         return EVAL_CONTINUE;
+    case STMT_DEFER:
+        *result = 0.0;
+        return EVAL_OK;
     case STMT_FOR: {
         Environment local;
         environment_init_scope(&local, env);

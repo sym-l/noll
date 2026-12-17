@@ -10,6 +10,8 @@ typedef struct {
     char *name;
     NollTypeRef type;
     int depth;
+    int is_private;
+    int module_id;
 } VarBinding;
 typedef struct VarScope {
     VarBinding *bindings;
@@ -24,6 +26,8 @@ typedef struct {
     NollTypeRef return_type;
     int is_extern;
     int is_top_level;
+    int is_private;
+    int module_id;
 } FuncBinding;
 typedef struct FuncScope {
     FuncBinding *bindings;
@@ -40,6 +44,8 @@ typedef struct {
     int typed;
     int function_depth;
     int loop_depth;
+    int defer_depth;
+    int current_module_id;
     TypeDiagnostic *diag;
 } Checker;
 static void diag_expr(Checker *checker, TypecheckStatus status, const Expr *expr, NollTypeRef expected, NollTypeRef actual){
@@ -162,8 +168,22 @@ static int var_declare(Checker *checker, const char *name, NollTypeRef type){
     scope->bindings[scope->count].name = copy;
     scope->bindings[scope->count].type = type;
     scope->bindings[scope->count].depth = checker->function_depth;
+    scope->bindings[scope->count].is_private = 0;
+    scope->bindings[scope->count].module_id = checker->current_module_id;
     scope->count++;
     return 1;
+}
+static void var_set_visibility(Checker *checker, const char *name, int is_private, int module_id){
+    VarScope *scope = checker->vars;
+    if (!scope || !name)
+        return;
+    for (size_t i = 0; i < scope->count; i++){
+        if (strcmp(scope->bindings[i].name, name) == 0){
+            scope->bindings[i].is_private = is_private ? 1 : 0;
+            scope->bindings[i].module_id = module_id;
+            return;
+        }
+    }
 }
 static const VarBinding *var_lookup_binding(const Checker *checker, const char *name){
     for (const VarScope *scope = checker->vars; scope; scope = scope->parent){
@@ -251,6 +271,8 @@ static int func_declare(Checker *checker, const Stmt *function_stmt){
         ? function_stmt->as.function.return_type : scalar_ref(NOLL_TYPE_F64);
     scope->bindings[slot].is_extern = function_stmt->kind == STMT_EXTERN;
     scope->bindings[slot].is_top_level = checker->function_depth == 0;
+    scope->bindings[slot].is_private = function_stmt->is_private ? 1 : 0;
+    scope->bindings[slot].module_id = function_stmt->module_id;
     return 1;
 }
 static int compatible(const Checker *checker, NollTypeRef expected, NollTypeRef actual, int actual_is_literal){
@@ -386,11 +408,30 @@ static int annotation_supported(NollTypeRef type, unsigned depth){
     }
     return 0;
 }
+static int nominal_is_accessible(const Checker *checker, int nominal_id){
+    if (nominal_id < 0)
+        return 1;
+    const NollNominal *entry = noll_types_nominal(nominal_id);
+    if (!entry || !entry->is_private)
+        return 1;
+    return entry->module_id == checker->current_module_id;
+}
 static TypecheckStatus check_annotation(Checker *checker, const Stmt *stmt, NollTypeRef type){
     int supported = annotation_supported(type, 0);
     if (!supported){
         diag_stmt(checker, TYPECHECK_UNSUPPORTED_TYPE, stmt, invalid_ref(), type.kind == NOLL_TYPE_REF_SCALAR ? type : scalar_ref(type.scalar));
         return TYPECHECK_UNSUPPORTED_TYPE;
+    }
+    int nid = -1;
+    if (type.kind == NOLL_TYPE_REF_NOMINAL)
+        nid = type.nominal_id;
+    else if (type.kind == NOLL_TYPE_REF_POINTER)
+        nid = type.pointee_nominal;
+    else if (type.kind == NOLL_TYPE_REF_ARRAY)
+        nid = type.elem_nominal;
+    if (nid >= 0 && !nominal_is_accessible(checker, nid)){
+        diag_stmt(checker, TYPECHECK_PRIVATE_ACCESS, stmt, invalid_ref(), noll_type_ref_nominal(nid));
+        return TYPECHECK_PRIVATE_ACCESS;
     }
     return TYPECHECK_OK;
 }
@@ -645,6 +686,10 @@ static TypecheckStatus check_call(Checker *checker, const Expr *expr, NollTypeRe
         diag_expr(checker, TYPECHECK_UNDEFINED_FUNCTION, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_UNDEFINED_FUNCTION;
     }
+    if (target->is_private && target->module_id != checker->current_module_id){
+        diag_expr(checker, TYPECHECK_PRIVATE_ACCESS, expr, invalid_ref(), invalid_ref());
+        return TYPECHECK_PRIVATE_ACCESS;
+    }
     if (count != target->parameter_count){
         diag_expr(checker, TYPECHECK_WRONG_ARGUMENT_COUNT, expr, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_WRONG_ARGUMENT_COUNT;
@@ -857,6 +902,10 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, NollTypeRe
                     diag_expr(checker, TYPECHECK_UNDEFINED_VARIABLE, expr, invalid_ref(), invalid_ref());
                     return TYPECHECK_UNDEFINED_VARIABLE;
                 }
+                if (target->is_private && target->module_id != checker->current_module_id){
+                    diag_expr(checker, TYPECHECK_PRIVATE_ACCESS, expr, invalid_ref(), invalid_ref());
+                    return TYPECHECK_PRIVATE_ACCESS;
+                }
                 if (!target->is_extern && !target->is_top_level){
                     /* A nested function may capture its defining
                      * frame; a plain code address cannot carry that,
@@ -872,6 +921,10 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, NollTypeRe
                 }
                 *out_type = noll_type_ref_func(signature_id);
                 return TYPECHECK_OK;
+            }
+            if (binding->is_private && binding->module_id != checker->current_module_id){
+                diag_expr(checker, TYPECHECK_PRIVATE_ACCESS, expr, invalid_ref(), invalid_ref());
+                return TYPECHECK_PRIVATE_ACCESS;
             }
             if (binding->type.kind == NOLL_TYPE_REF_ARRAY && binding->depth < checker->function_depth){
                 diag_expr(checker, TYPECHECK_UNSUPPORTED_TYPE, expr, invalid_ref(), binding->type);
@@ -1125,6 +1178,10 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, NollTypeRe
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), invalid_ref());
             return TYPECHECK_TYPE_MISMATCH;
         }
+        if (!nominal_is_accessible(checker, expr->as.variant_ctor.nominal_id)){
+            diag_expr(checker, TYPECHECK_PRIVATE_ACCESS, expr, invalid_ref(), invalid_ref());
+            return TYPECHECK_PRIVATE_ACCESS;
+        }
         const NollField *variant = noll_types_field(expr->as.variant_ctor.nominal_id,
             expr->as.variant_ctor.variant, strlen(expr->as.variant_ctor.variant));
         if (!variant){
@@ -1268,6 +1325,10 @@ static TypecheckStatus check_expr(Checker *checker, const Expr *expr, NollTypeRe
         if (!entry || entry->is_enum){
             diag_expr(checker, TYPECHECK_TYPE_MISMATCH, expr, invalid_ref(), invalid_ref());
             return TYPECHECK_TYPE_MISMATCH;
+        }
+        if (!nominal_is_accessible(checker, expr->as.struct_init.nominal_id)){
+            diag_expr(checker, TYPECHECK_PRIVATE_ACCESS, expr, invalid_ref(), invalid_ref());
+            return TYPECHECK_PRIVATE_ACCESS;
         }
         /* Each initializer field must exist, appear once, and every
          * struct field must be present (unions take exactly one). */
@@ -1416,11 +1477,19 @@ static TypecheckStatus check_function_body_implicit(Checker *checker, const Stmt
     }
     return TYPECHECK_OK;
 }
+static TypecheckStatus check_stmt_inner(Checker *checker, const Stmt *stmt);
 static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
     if (!stmt){
         diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
         return TYPECHECK_INVALID_EXPRESSION;
     }
+    int prev_mod = checker->current_module_id;
+    checker->current_module_id = stmt->module_id;
+    TypecheckStatus status = check_stmt_inner(checker, stmt);
+    checker->current_module_id = prev_mod;
+    return status;
+}
+static TypecheckStatus check_stmt_inner(Checker *checker, const Stmt *stmt){
     switch (stmt->kind){
     case STMT_EXPRESSION: {
         NollTypeRef type = invalid_ref();
@@ -1460,6 +1529,7 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
             diag_stmt(checker, TYPECHECK_OUT_OF_MEMORY, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_OUT_OF_MEMORY;
         }
+        var_set_visibility(checker, stmt->as.let.name, stmt->is_private, stmt->module_id);
         return TYPECHECK_OK;
     }
     case STMT_EXTERN: {
@@ -1512,6 +1582,7 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         return TYPECHECK_OK;
     }
     case STMT_AGGREGATE: {
+        noll_types_set_visibility(stmt->as.aggregate.nominal_id, stmt->is_private, stmt->module_id);
         const NollNominal *entry = noll_types_nominal(stmt->as.aggregate.nominal_id);
         if (!entry || entry->duplicate){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
@@ -1708,11 +1779,17 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
     }
     case STMT_BREAK:
     case STMT_CONTINUE:
-        if (checker->loop_depth <= 0){
+        if (checker->loop_depth <= 0 || checker->defer_depth > 0){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
             return TYPECHECK_INVALID_EXPRESSION;
         }
         return TYPECHECK_OK;
+    case STMT_DEFER: {
+        checker->defer_depth++;
+        TypecheckStatus ds = check_stmt(checker, stmt->as.defer_stmt.stmt);
+        checker->defer_depth--;
+        return ds;
+    }
     case STMT_ASSIGN: {
         if (!stmt->as.assign.name || !stmt->as.assign.name[0] || !stmt->as.assign.value){
             diag_stmt(checker, TYPECHECK_INVALID_EXPRESSION, stmt, invalid_ref(), invalid_ref());
@@ -1855,7 +1932,7 @@ static TypecheckStatus check_stmt(Checker *checker, const Stmt *stmt){
         return TYPECHECK_OK;
     }
     case STMT_RETURN: {
-        if (!checker->in_function){
+        if (!checker->in_function || checker->defer_depth > 0){
             diag_stmt(checker, TYPECHECK_INVALID_RETURN, stmt, scalar_ref(NOLL_TYPE_INVALID), scalar_ref(NOLL_TYPE_INVALID));
             return TYPECHECK_INVALID_RETURN;
         }
@@ -1921,6 +1998,7 @@ const char *typecheck_status_string(TypecheckStatus status){
     case TYPECHECK_INVALID_RETURN: return "return outside function";
     case TYPECHECK_UNSUPPORTED_TYPE: return "type not supported by this compiler stage";
     case TYPECHECK_INVALID_EXPRESSION: return "invalid expression";
+    case TYPECHECK_PRIVATE_ACCESS: return "private symbol access";
     case TYPECHECK_OUT_OF_MEMORY: return "out of memory";
     }
     return "invalid expression";

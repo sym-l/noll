@@ -28,6 +28,7 @@ static int match(Parser *parser, TokenKind kind){
 
 void parser_init(Parser *parser, Lexer *lexer){
     noll_types_reset();
+    memset(parser, 0, sizeof(*parser));
     parser->lexer = lexer;
     parser->error_line = 0;
     parser->error_column = 0;
@@ -196,6 +197,120 @@ static Expr *parse_comparison(Parser *parser);
 static Expr *parse_and(Parser *parser);
 static Expr *parse_or(Parser *parser);
 
+static void parser_add_module_alias(Parser *parser, const char *alias){
+    if (!parser || !alias || !alias[0])
+        return;
+    size_t len = strlen(alias);
+    if (len >= sizeof(parser->module_aliases[0]))
+        return;
+    for (size_t i = 0; i < parser->module_alias_count; i++){
+        if (strcmp(parser->module_aliases[i], alias) == 0)
+            return;
+    }
+    if (parser->module_alias_count < 64){
+        memcpy(parser->module_aliases[parser->module_alias_count], alias, len + 1);
+        parser->module_alias_count++;
+    }
+}
+static int parser_has_module_alias(const Parser *parser, const char *name, size_t len){
+    if (!parser || !name || !len)
+        return 0;
+    for (size_t i = 0; i < parser->module_alias_count; i++){
+        if (strlen(parser->module_aliases[i]) == len &&
+            memcmp(parser->module_aliases[i], name, len) == 0)
+            return 1;
+    }
+    return 0;
+}
+static int parser_resolve_nominal(Parser *parser, const char *name, size_t len, int is_definition){
+    if (!parser || !name || !len)
+        return -1;
+    if (parser->module_prefix && parser->module_prefix[0] && memchr(name, '.', len) == NULL){
+        size_t plen = strlen(parser->module_prefix);
+        char *prefixed = malloc(plen + 1 + len + 1);
+        if (!prefixed)
+            return -1;
+        memcpy(prefixed, parser->module_prefix, plen);
+        prefixed[plen] = '.';
+        memcpy(prefixed + plen + 1, name, len);
+        prefixed[plen + 1 + len] = '\0';
+        int id;
+        if (is_definition){
+            id = noll_types_find_or_create(prefixed, plen + 1 + len);
+        } else {
+            id = noll_types_find(prefixed, plen + 1 + len);
+            if (id < 0){
+                int global_id = noll_types_find(name, len);
+                const NollNominal *entry = global_id >= 0 ? noll_types_nominal(global_id) : NULL;
+                if (entry && entry->defined)
+                    id = global_id;
+                else
+                    id = noll_types_find_or_create(prefixed, plen + 1 + len);
+            }
+        }
+        free(prefixed);
+        return id;
+    }
+    return noll_types_find_or_create(name, len);
+}
+static int parser_find_nominal(Parser *parser, const char *name, size_t len){
+    if (!parser || !name || !len)
+        return -1;
+    if (parser->module_prefix && parser->module_prefix[0] && memchr(name, '.', len) == NULL){
+        size_t plen = strlen(parser->module_prefix);
+        char *prefixed = malloc(plen + 1 + len + 1);
+        if (prefixed){
+            memcpy(prefixed, parser->module_prefix, plen);
+            prefixed[plen] = '.';
+            memcpy(prefixed + plen + 1, name, len);
+            prefixed[plen + 1 + len] = '\0';
+            int id = noll_types_find(prefixed, plen + 1 + len);
+            free(prefixed);
+            if (id >= 0)
+                return id;
+        }
+    }
+    return noll_types_find(name, len);
+}
+static int parse_nominal_type_id(Parser *parser, int *out_id){
+    if (!check(parser, TOKEN_IDENT)){
+        set_error_expected(parser, "type name");
+        return 0;
+    }
+    Token name_token = parser->current;
+    advance(parser);
+    if (check(parser, TOKEN_DOT)){
+        const char *src_tail = parser->current.start + parser->current.length;
+        if (src_tail[0] != '.'){
+            advance(parser);
+            if (!check(parser, TOKEN_IDENT)){
+                set_error_expected(parser, "type name after '.'");
+                return 0;
+            }
+            Token member = parser->current;
+            advance(parser);
+            size_t total = name_token.length + 1 + member.length;
+            char *qname = malloc(total + 1);
+            if (!qname)
+                return 0;
+            memcpy(qname, name_token.start, name_token.length);
+            qname[name_token.length] = '.';
+            memcpy(qname + name_token.length + 1, member.start, member.length);
+            qname[total] = '\0';
+            int id = noll_types_find_or_create(qname, total);
+            free(qname);
+            if (id < 0)
+                return 0;
+            *out_id = id;
+            return 1;
+        }
+    }
+    int id = parser_resolve_nominal(parser, name_token.start, name_token.length, 0);
+    if (id < 0)
+        return 0;
+    *out_id = id;
+    return 1;
+}
 static Expr *parse_call(Parser *parser, Token name){
     Expr **arguments = NULL;
     size_t count = 0;
@@ -343,11 +458,32 @@ static Expr *parse_match_expr(Parser *parser, Token token){
                 set_error_expected(parser, "'.' and variant name");
                 goto fail;
             }
-            arm.nominal_id = noll_types_find_or_create(enum_token.start, enum_token.length);
+            Token second_token = parser->current;
+            advance(parser);
+            Token variant_token;
+            if (match(parser, TOKEN_DOT)){
+                if (!check(parser, TOKEN_IDENT)){
+                    set_error_expected(parser, "variant name");
+                    goto fail;
+                }
+                variant_token = parser->current;
+                advance(parser);
+                size_t total = enum_token.length + 1 + second_token.length;
+                char *qname = malloc(total + 1);
+                if (!qname)
+                    goto fail;
+                memcpy(qname, enum_token.start, enum_token.length);
+                qname[enum_token.length] = '.';
+                memcpy(qname + enum_token.length + 1, second_token.start, second_token.length);
+                qname[total] = '\0';
+                arm.nominal_id = noll_types_find_or_create(qname, total);
+                free(qname);
+            } else {
+                variant_token = second_token;
+                arm.nominal_id = parser_resolve_nominal(parser, enum_token.start, enum_token.length, 0);
+            }
             if (arm.nominal_id < 0)
                 goto fail;
-            Token variant_token = parser->current;
-            advance(parser);
             arm.variant = malloc(variant_token.length + 1);
             if (!arm.variant)
                 goto fail;
@@ -445,6 +581,61 @@ fail:
     free(arms);
     return NULL;
 }
+static Expr *parse_struct_init_expr(Parser *parser, int nominal_id, Token start_token){
+    advance(parser);
+    char **field_names = NULL;
+    Expr **values = NULL;
+    size_t count = 0;
+    if (!check(parser, TOKEN_RBRACE)){
+        while (1){
+            if (!check(parser, TOKEN_IDENT))
+                goto init_fail;
+            Token field_token = parser->current;
+            advance(parser);
+            if (!match(parser, TOKEN_COLON))
+                goto init_fail;
+            Expr *value = parser_parse_expression(parser);
+            if (!value)
+                goto init_fail;
+            char *field_name = malloc(field_token.length + 1);
+            if (!field_name){
+                expr_free(value);
+                goto init_fail;
+            }
+            memcpy(field_name, field_token.start, field_token.length);
+            field_name[field_token.length] = '\0';
+            char **name_items = realloc(field_names, (count + 1) * sizeof(*field_names));
+            Expr **value_items = name_items ? realloc(values, (count + 1) * sizeof(*values)) : NULL;
+            if (!name_items || !value_items){
+                free(field_name);
+                expr_free(value);
+                free(name_items ? name_items : field_names);
+                goto init_fail;
+            }
+            field_names = name_items;
+            values = value_items;
+            field_names[count] = field_name;
+            values[count] = value;
+            count++;
+            if (!match(parser, TOKEN_COMMA))
+                break;
+            if (check(parser, TOKEN_RBRACE))
+                break;
+        }
+    }
+    if (!match(parser, TOKEN_RBRACE))
+        goto init_fail;
+    return located_expr(expr_struct_init(nominal_id, field_names, values, count), start_token);
+init_fail:
+    set_error_expected(parser, "'}'");
+    for (size_t i = 0; i < count; i++){
+        free(field_names[i]);
+        expr_free(values[i]);
+    }
+    free(field_names);
+    free(values);
+    return NULL;
+}
 static Expr *parse_primary(Parser *parser){
     Token token = parser->current;
     if (match(parser, TOKEN_NUMBER))
@@ -513,63 +704,10 @@ static Expr *parse_primary(Parser *parser){
         /* Struct/union initialization: Name { f: e, ... } when Name
          * is a declared aggregate type. */
         {
-            int nominal_id = noll_types_find(token.start, token.length);
+            int nominal_id = parser_find_nominal(parser, token.start, token.length);
             const NollNominal *entry = nominal_id >= 0 ? noll_types_nominal(nominal_id) : NULL;
-            if (entry && entry->defined && !entry->is_enum && check(parser, TOKEN_LBRACE)){
-                advance(parser);
-                char **field_names = NULL;
-                Expr **values = NULL;
-                size_t count = 0;
-                if (!check(parser, TOKEN_RBRACE)){
-                    while (1){
-                        if (!check(parser, TOKEN_IDENT))
-                            goto init_fail;
-                        Token field_token = parser->current;
-                        advance(parser);
-                        if (!match(parser, TOKEN_COLON))
-                            goto init_fail;
-                        Expr *value = parser_parse_expression(parser);
-                        if (!value)
-                            goto init_fail;
-                        char *field_name = malloc(field_token.length + 1);
-                        if (!field_name){
-                            expr_free(value);
-                            goto init_fail;
-                        }
-                        memcpy(field_name, field_token.start, field_token.length);
-                        field_name[field_token.length] = '\0';
-                        char **name_items = realloc(field_names, (count + 1) * sizeof(*field_names));
-                        Expr **value_items = name_items ? realloc(values, (count + 1) * sizeof(*values)) : NULL;
-                        if (!name_items || !value_items){
-                            free(field_name);
-                            expr_free(value);
-                            free(name_items ? name_items : field_names);
-                            goto init_fail;
-                        }
-                        field_names = name_items;
-                        values = value_items;
-                        field_names[count] = field_name;
-                        values[count] = value;
-                        count++;
-                        if (!match(parser, TOKEN_COMMA))
-                            break;
-                        if (check(parser, TOKEN_RBRACE))
-                            break;
-                    }
-                }
-                if (!match(parser, TOKEN_RBRACE))
-                    goto init_fail;
-                return located_expr(expr_struct_init(nominal_id, field_names, values, count), token);
-            init_fail:
-                set_error_expected(parser, "'}'");
-                for (size_t i = 0; i < count; i++){
-                    free(field_names[i]);
-                    expr_free(values[i]);
-                }
-                free(field_names);
-                free(values);
-                return NULL;
-            }
+            if (entry && entry->defined && !entry->is_enum && check(parser, TOKEN_LBRACE))
+                return parse_struct_init_expr(parser, nominal_id, token);
         }
         return located_expr(expr_symbol(token.start, token.length), token);
     }
@@ -651,8 +789,26 @@ static Expr *parse_postfix(Parser *parser){
             }
             Token field_token = parser->current;
             advance(parser);
-            if (check(parser, TOKEN_LPAREN) && base->kind == EXPR_SYMBOL && base->as.symbol.name){
-                int ctor_nominal = noll_types_find(base->as.symbol.name, strlen(base->as.symbol.name));
+            if (check(parser, TOKEN_LPAREN)){
+                int ctor_nominal = -1;
+                if (base->kind == EXPR_SYMBOL && base->as.symbol.name)
+                    ctor_nominal = parser_find_nominal(parser, base->as.symbol.name, strlen(base->as.symbol.name));
+                else if (base->kind == EXPR_FIELD && base->as.field.base &&
+                         base->as.field.base->kind == EXPR_SYMBOL &&
+                         base->as.field.base->as.symbol.name && base->as.field.field){
+                    const char *mod = base->as.field.base->as.symbol.name;
+                    const char *mem = base->as.field.field;
+                    size_t mlen = strlen(mod);
+                    size_t flen = strlen(mem);
+                    char *qname = malloc(mlen + 1 + flen + 1);
+                    if (qname){
+                        memcpy(qname, mod, mlen);
+                        qname[mlen] = '.';
+                        memcpy(qname + mlen + 1, mem, flen + 1);
+                        ctor_nominal = noll_types_find(qname, mlen + 1 + flen);
+                        free(qname);
+                    }
+                }
                 const NollNominal *ctor_entry = ctor_nominal >= 0 ? noll_types_nominal(ctor_nominal) : NULL;
                 if (ctor_entry && ctor_entry->is_enum){
                     advance(parser);
@@ -689,6 +845,58 @@ static Expr *parse_postfix(Parser *parser){
                     }
                     base = ctor;
                     continue;
+                }
+                if (base->kind == EXPR_SYMBOL && base->as.symbol.name &&
+                    parser_has_module_alias(parser, base->as.symbol.name, strlen(base->as.symbol.name))){
+                    const char *mod = base->as.symbol.name;
+                    size_t mlen = strlen(mod);
+                    char *qname = malloc(mlen + 1 + field_token.length + 1);
+                    if (!qname){
+                        expr_free(base);
+                        return NULL;
+                    }
+                    memcpy(qname, mod, mlen);
+                    qname[mlen] = '.';
+                    memcpy(qname + mlen + 1, field_token.start, field_token.length);
+                    qname[mlen + 1 + field_token.length] = '\0';
+                    Token call_tok = field_token;
+                    call_tok.start = qname;
+                    call_tok.length = mlen + 1 + field_token.length;
+                    advance(parser);
+                    Expr *call_expr = parse_call(parser, call_tok);
+                    if (call_expr){
+                        call_expr->line = dot.line;
+                        call_expr->column = dot.column;
+                    }
+                    free(qname);
+                    expr_free(base);
+                    if (!call_expr)
+                        return NULL;
+                    base = call_expr;
+                    continue;
+                }
+            }
+            if (check(parser, TOKEN_LBRACE) && base->kind == EXPR_SYMBOL && base->as.symbol.name &&
+                parser_has_module_alias(parser, base->as.symbol.name, strlen(base->as.symbol.name))){
+                const char *mod = base->as.symbol.name;
+                size_t mlen = strlen(mod);
+                char *qname = malloc(mlen + 1 + field_token.length + 1);
+                if (qname){
+                    memcpy(qname, mod, mlen);
+                    qname[mlen] = '.';
+                    memcpy(qname + mlen + 1, field_token.start, field_token.length);
+                    qname[mlen + 1 + field_token.length] = '\0';
+                    int nid = noll_types_find(qname, mlen + 1 + field_token.length);
+                    free(qname);
+                    const NollNominal *entry = nid >= 0 ? noll_types_nominal(nid) : NULL;
+                    if (entry && entry->defined && !entry->is_enum){
+                        Expr *init_expr = parse_struct_init_expr(parser, nid, dot);
+                        expr_free(base);
+                        if (!init_expr)
+                            return NULL;
+                        base = init_expr;
+                        continue;
+                    }
                 }
             }
             Expr *fielded = located_expr(expr_field(base, field_token.start, field_token.length), dot);
@@ -1010,11 +1218,9 @@ static int parse_type_ref(Parser *parser, NollTypeRef *out){
                 *out = noll_type_ref_pointer(pointee, pointee_const);
                 return 1;
             }
-            Token name_token = parser->current;
-            int nominal_id = noll_types_find_or_create(name_token.start, name_token.length);
-            if (nominal_id < 0)
+            int nominal_id = -1;
+            if (!parse_nominal_type_id(parser, &nominal_id))
                 return 0;
-            advance(parser);
             *out = noll_type_ref_pointer_nominal(nominal_id, pointee_const);
             return 1;
         }
@@ -1030,11 +1236,8 @@ static int parse_type_ref(Parser *parser, NollTypeRef *out){
                 element = maybe;
                 advance(parser);
             } else {
-                Token name_token = parser->current;
-                elem_nominal = noll_types_find_or_create(name_token.start, name_token.length);
-                if (elem_nominal < 0)
+                if (!parse_nominal_type_id(parser, &elem_nominal))
                     return 0;
-                advance(parser);
             }
         } else {
             set_error_expected(parser, "type name");
@@ -1084,11 +1287,9 @@ static int parse_type_ref(Parser *parser, NollTypeRef *out){
             return 0;
         }
         {
-            Token name_token = parser->current;
-            int nominal_id = noll_types_find_or_create(name_token.start, name_token.length);
-            if (nominal_id < 0)
+            int nominal_id = -1;
+            if (!parse_nominal_type_id(parser, &nominal_id))
                 return 0;
-            advance(parser);
             *out = noll_type_ref_nominal(nominal_id);
             return 1;
         }
@@ -1395,7 +1596,7 @@ static Stmt *parse_aggregate_decl(Parser *parser, int is_union, int is_enum){
         goto agg_fail;
     }
     {
-        int nominal_id = noll_types_find_or_create(name.start, name.length);
+        int nominal_id = parser_resolve_nominal(parser, name.start, name.length, 1);
         if (nominal_id < 0)
             goto agg_fail;
         if (!noll_types_define(nominal_id, is_union, is_enum, underlying, fields, count))
@@ -1584,6 +1785,340 @@ static char *copy_range(Parser *parser, const char *start, size_t length){
     memcpy(copy, start, length);
     copy[length] = '\0';
     return copy;
+}
+/* Namespace prefixing for aliased imports: top-level function
+ * and aggregate names in the imported file gain an "alias."
+ * prefix so they cannot collide with the importer's names.
+ * Internal references inside the imported file are rewritten
+ * only for declaration-adjacent uses resolved by name at parse
+ * time (function calls are resolved at lowering by name, so
+ * prefixing declaration names alone is not enough: see
+ * prefix_import_names below). */
+static int name_in_list(const char *name, char **list, size_t count){
+    if (!name)
+        return 0;
+    for (size_t i = 0; i < count; i++){
+        if (list[i] && strcmp(list[i], name) == 0)
+            return 1;
+    }
+    return 0;
+}
+static char *make_prefixed_name(const char *alias, const char *name){
+    size_t alen = strlen(alias);
+    size_t nlen = strlen(name);
+    char *out = malloc(alen + 1 + nlen + 1);
+    if (!out)
+        return NULL;
+    memcpy(out, alias, alen);
+    out[alen] = '.';
+    memcpy(out + alen + 1, name, nlen + 1);
+    return out;
+}
+static void rewrite_module_expr(Expr *expr, const char *alias, char **mod_names, size_t mod_count, char **locals, size_t local_count){
+    if (!expr)
+        return;
+    switch (expr->kind){
+    case EXPR_NUMBER:
+    case EXPR_BOOL:
+    case EXPR_NULL:
+    case EXPR_SIZEOF:
+    case EXPR_CHAR:
+    case EXPR_STRING:
+        break;
+    case EXPR_SYMBOL:
+        if (expr->as.symbol.name && !strchr(expr->as.symbol.name, '.') &&
+            !name_in_list(expr->as.symbol.name, locals, local_count) &&
+            name_in_list(expr->as.symbol.name, mod_names, mod_count)){
+            char *r = make_prefixed_name(alias, expr->as.symbol.name);
+            if (r){
+                free(expr->as.symbol.name);
+                expr->as.symbol.name = r;
+            }
+        }
+        break;
+    case EXPR_UNARY:
+        rewrite_module_expr(expr->as.unary.operand, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_BINARY:
+        rewrite_module_expr(expr->as.binary.left, alias, mod_names, mod_count, locals, local_count);
+        rewrite_module_expr(expr->as.binary.right, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_INDEX:
+        rewrite_module_expr(expr->as.index.base, alias, mod_names, mod_count, locals, local_count);
+        rewrite_module_expr(expr->as.index.index, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_FIELD:
+        rewrite_module_expr(expr->as.field.base, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_STRUCT_INIT:
+        for (size_t i = 0; i < expr->as.struct_init.field_count; i++)
+            rewrite_module_expr(expr->as.struct_init.values[i], alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_ARRAY_INIT:
+        for (size_t i = 0; i < expr->as.array_init.element_count; i++)
+            rewrite_module_expr(expr->as.array_init.elements[i], alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_VARIANT_CTOR:
+        for (size_t i = 0; i < expr->as.variant_ctor.argument_count; i++)
+            rewrite_module_expr(expr->as.variant_ctor.arguments[i], alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_TRY:
+        rewrite_module_expr(expr->as.try_expr.operand, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case EXPR_MATCH:
+        rewrite_module_expr(expr->as.match.scrutinee, alias, mod_names, mod_count, locals, local_count);
+        for (size_t i = 0; i < expr->as.match.arm_count; i++){
+            MatchArm *arm = &expr->as.match.arms[i];
+            size_t added = arm->binding_count;
+            char **next_locals = locals;
+            if (added > 0){
+                next_locals = malloc((local_count + added) * sizeof(char *));
+                if (next_locals){
+                    if (local_count)
+                        memcpy(next_locals, locals, local_count * sizeof(char *));
+                    for (size_t b = 0; b < added; b++)
+                        next_locals[local_count + b] = arm->bindings[b];
+                } else {
+                    next_locals = locals;
+                    added = 0;
+                }
+            }
+            rewrite_module_expr(arm->result, alias, mod_names, mod_count, next_locals, local_count + added);
+            if (next_locals != locals)
+                free(next_locals);
+        }
+        break;
+    case EXPR_CALL:
+        if (expr->as.call.name && !strchr(expr->as.call.name, '.') &&
+            !name_in_list(expr->as.call.name, locals, local_count) &&
+            name_in_list(expr->as.call.name, mod_names, mod_count)){
+            char *r = make_prefixed_name(alias, expr->as.call.name);
+            if (r){
+                free(expr->as.call.name);
+                expr->as.call.name = r;
+            }
+        }
+        for (size_t i = 0; i < expr->as.call.argument_count; i++)
+            rewrite_module_expr(expr->as.call.arguments[i], alias, mod_names, mod_count, locals, local_count);
+        break;
+    }
+}
+static void rewrite_module_stmt(Stmt *stmt, const char *alias, char **mod_names, size_t mod_count, char ***locals, size_t *local_count){
+    if (!stmt)
+        return;
+    switch (stmt->kind){
+    case STMT_EXPRESSION:
+        rewrite_module_expr(stmt->as.expression, alias, mod_names, mod_count, *locals, *local_count);
+        break;
+    case STMT_LET:
+        rewrite_module_expr(stmt->as.let.initializer, alias, mod_names, mod_count, *locals, *local_count);
+        if (stmt->as.let.name){
+            char **grown = realloc(*locals, (*local_count + 1) * sizeof(char *));
+            if (grown){
+                *locals = grown;
+                (*locals)[(*local_count)++] = stmt->as.let.name;
+            }
+        }
+        break;
+    case STMT_ASSIGN:
+        rewrite_module_expr(stmt->as.assign.value, alias, mod_names, mod_count, *locals, *local_count);
+        if (stmt->as.assign.name && !strchr(stmt->as.assign.name, '.') &&
+            !name_in_list(stmt->as.assign.name, *locals, *local_count) &&
+            name_in_list(stmt->as.assign.name, mod_names, mod_count)){
+            char *r = make_prefixed_name(alias, stmt->as.assign.name);
+            if (r){
+                free(stmt->as.assign.name);
+                stmt->as.assign.name = r;
+            }
+        }
+        break;
+    case STMT_ASSIGN_DEREF:
+        rewrite_module_expr(stmt->as.assign_deref.pointer, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_expr(stmt->as.assign_deref.value, alias, mod_names, mod_count, *locals, *local_count);
+        break;
+    case STMT_ASSIGN_INDEX:
+        rewrite_module_expr(stmt->as.assign_index.base, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_expr(stmt->as.assign_index.index, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_expr(stmt->as.assign_index.value, alias, mod_names, mod_count, *locals, *local_count);
+        break;
+    case STMT_ASSIGN_FIELD:
+        rewrite_module_expr(stmt->as.assign_field.base, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_expr(stmt->as.assign_field.value, alias, mod_names, mod_count, *locals, *local_count);
+        break;
+    case STMT_RETURN:
+        rewrite_module_expr(stmt->as.return_statement.value, alias, mod_names, mod_count, *locals, *local_count);
+        break;
+    case STMT_IF:
+        rewrite_module_expr(stmt->as.if_statement.condition, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_stmt(stmt->as.if_statement.then_branch, alias, mod_names, mod_count, locals, local_count);
+        rewrite_module_stmt(stmt->as.if_statement.else_branch, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case STMT_WHILE:
+        rewrite_module_expr(stmt->as.while_statement.condition, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_stmt(stmt->as.while_statement.body, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case STMT_FOR: {
+        size_t saved = *local_count;
+        rewrite_module_stmt(stmt->as.for_statement.init, alias, mod_names, mod_count, locals, local_count);
+        rewrite_module_expr(stmt->as.for_statement.condition, alias, mod_names, mod_count, *locals, *local_count);
+        rewrite_module_stmt(stmt->as.for_statement.step, alias, mod_names, mod_count, locals, local_count);
+        rewrite_module_stmt(stmt->as.for_statement.body, alias, mod_names, mod_count, locals, local_count);
+        *local_count = saved;
+        break;
+    }
+    case STMT_DEFER:
+        rewrite_module_stmt(stmt->as.defer_stmt.stmt, alias, mod_names, mod_count, locals, local_count);
+        break;
+    case STMT_BLOCK: {
+        size_t saved = *local_count;
+        for (size_t i = 0; i < stmt->as.block.statement_count; i++)
+            rewrite_module_stmt(stmt->as.block.statements[i], alias, mod_names, mod_count, locals, local_count);
+        *local_count = saved;
+        break;
+    }
+    case STMT_FUNCTION: {
+        size_t saved = *local_count;
+        for (size_t i = 0; i < stmt->as.function.parameter_count; i++){
+            char **grown = realloc(*locals, (*local_count + 1) * sizeof(char *));
+            if (grown){
+                *locals = grown;
+                (*locals)[(*local_count)++] = stmt->as.function.parameters[i];
+            }
+        }
+        rewrite_module_stmt(stmt->as.function.body, alias, mod_names, mod_count, locals, local_count);
+        *local_count = saved;
+        break;
+    }
+    case STMT_EXTERN:
+    case STMT_AGGREGATE:
+    case STMT_BREAK:
+    case STMT_CONTINUE:
+        break;
+    }
+}
+static void prefix_import_names(Stmt **items, size_t count, const char *alias){
+    if (!alias || !alias[0])
+        return;
+    char **mod_names = malloc((count + 1) * sizeof(char *));
+    size_t mod_count = 0;
+    if (mod_names){
+        for (size_t i = 0; i < count; i++){
+            Stmt *stmt = items[i];
+            if (!stmt)
+                continue;
+            const char *n = NULL;
+            if (stmt->kind == STMT_FUNCTION || stmt->kind == STMT_EXTERN)
+                n = stmt->as.function.name;
+            else if (stmt->kind == STMT_LET)
+                n = stmt->as.let.name;
+            if (n && n[0] && !strchr(n, '.'))
+                mod_names[mod_count++] = dup_range(n, strlen(n));
+        }
+    }
+    size_t prefix_len = strlen(alias) + 1;
+    for (size_t i = 0; i < count; i++){
+        Stmt *stmt = items[i];
+        if (!stmt)
+            continue;
+        char *old_name = NULL;
+        if (stmt->kind == STMT_FUNCTION || stmt->kind == STMT_EXTERN)
+            old_name = stmt->as.function.name;
+        else if (stmt->kind == STMT_AGGREGATE)
+            old_name = stmt->as.aggregate.name;
+        else if (stmt->kind == STMT_LET)
+            old_name = stmt->as.let.name;
+        else
+            continue;
+        if (!old_name || !old_name[0])
+            continue;
+        if (strstr(old_name, "."))
+            continue;
+        size_t old_len = strlen(old_name);
+        char *renamed = malloc(prefix_len + old_len + 1);
+        if (!renamed)
+            continue;
+        memcpy(renamed, alias, prefix_len - 1);
+        renamed[prefix_len - 1] = '.';
+        memcpy(renamed + prefix_len, old_name, old_len + 1);
+        free(old_name);
+        if (stmt->kind == STMT_FUNCTION || stmt->kind == STMT_EXTERN)
+            stmt->as.function.name = renamed;
+        else if (stmt->kind == STMT_AGGREGATE)
+            stmt->as.aggregate.name = renamed;
+        else if (stmt->kind == STMT_LET)
+            stmt->as.let.name = renamed;
+    }
+    if (mod_names && mod_count > 0){
+        char **locals = NULL;
+        size_t local_count = 0;
+        for (size_t i = 0; i < count; i++){
+            if (items[i] && items[i]->kind == STMT_LET)
+                rewrite_module_expr(items[i]->as.let.initializer, alias, mod_names, mod_count, locals, local_count);
+            else
+                rewrite_module_stmt(items[i], alias, mod_names, mod_count, &locals, &local_count);
+        }
+        free(locals);
+    }
+    if (mod_names){
+        for (size_t i = 0; i < mod_count; i++)
+            free(mod_names[i]);
+        free(mod_names);
+    }
+}
+static int next_module_id = 1;
+static void stamp_stmt_module_id(Stmt *stmt, int mod_id){
+    if (!stmt)
+        return;
+    if (stmt->module_id == 0)
+        stmt->module_id = mod_id;
+    switch (stmt->kind){
+    case STMT_BLOCK:
+        for (size_t i = 0; i < stmt->as.block.statement_count; i++)
+            stamp_stmt_module_id(stmt->as.block.statements[i], mod_id);
+        break;
+    case STMT_FUNCTION:
+        stamp_stmt_module_id(stmt->as.function.body, mod_id);
+        break;
+    case STMT_IF:
+        stamp_stmt_module_id(stmt->as.if_statement.then_branch, mod_id);
+        stamp_stmt_module_id(stmt->as.if_statement.else_branch, mod_id);
+        break;
+    case STMT_WHILE:
+        stamp_stmt_module_id(stmt->as.while_statement.body, mod_id);
+        break;
+    case STMT_FOR:
+        stamp_stmt_module_id(stmt->as.for_statement.init, mod_id);
+        stamp_stmt_module_id(stmt->as.for_statement.step, mod_id);
+        stamp_stmt_module_id(stmt->as.for_statement.body, mod_id);
+        break;
+    case STMT_DEFER:
+        stamp_stmt_module_id(stmt->as.defer_stmt.stmt, mod_id);
+        break;
+    default:
+        break;
+    }
+}
+static void stamp_module_visibility(Stmt **items, size_t count){
+    int mod_id = next_module_id++;
+    int has_pub = 0;
+    for (size_t i = 0; i < count; i++){
+        if (items[i] && items[i]->is_pub){
+            has_pub = 1;
+            break;
+        }
+    }
+    for (size_t i = 0; i < count; i++){
+        Stmt *s = items[i];
+        if (!s)
+            continue;
+        int own = (s->module_id == 0);
+        stamp_stmt_module_id(s, mod_id);
+        if (own && has_pub && !s->is_pub &&
+            (s->kind == STMT_FUNCTION || s->kind == STMT_EXTERN ||
+             s->kind == STMT_AGGREGATE || s->kind == STMT_LET)){
+            s->is_private = 1;
+        }
+    }
 }
 /* Range form: for name in lo..hi { body } desugars to a C-style
  * for over a fresh i64 variable (hi itself evaluated once into a
@@ -1903,10 +2438,67 @@ Stmt *parser_parse_statement(Parser *parser){
         match(parser, TOKEN_SEMICOLON);
         return stmt;
     }
+    if (check(parser, TOKEN_DEFER)){
+        Token token = parser->current;
+        advance(parser);
+        Stmt *body = parser_parse_statement(parser);
+        if (!body)
+            return NULL;
+        Stmt *stmt = located_stmt(stmt_defer(body), token);
+        if (!stmt){
+            stmt_free(body);
+            return NULL;
+        }
+        return stmt;
+    }
     if (check(parser, TOKEN_IF)){
         Token token = parser->current;
         advance(parser);
         return parse_if(parser, token);
+    }
+    if (match(parser, TOKEN_PUB)){
+        Stmt *decl = NULL;
+        if (match(parser, TOKEN_STRUCT))
+            decl = parse_aggregate_decl(parser, 0, 0);
+        else if (match(parser, TOKEN_UNION))
+            decl = parse_aggregate_decl(parser, 1, 0);
+        else if (match(parser, TOKEN_ENUM))
+            decl = parse_aggregate_decl(parser, 0, 1);
+        else if (match(parser, TOKEN_FN))
+            decl = parse_function(parser);
+        else if (match(parser, TOKEN_EXTERN))
+            decl = parse_extern(parser);
+        else if (match(parser, TOKEN_LET)){
+            Token name = parser->current;
+            if (!match(parser, TOKEN_IDENT)){
+                set_error_expected(parser, "identifier");
+                return NULL;
+            }
+            NollTypeRef let_type = noll_type_ref_scalar(NOLL_TYPE_INVALID);
+            if (match(parser, TOKEN_COLON)){
+                if (!parse_type_ref(parser, &let_type))
+                    return NULL;
+            }
+            if (!match(parser, TOKEN_ASSIGN)){
+                set_error_expected(parser, "'='");
+                return NULL;
+            }
+            Expr *initializer = parser_parse_expression(parser);
+            if (!initializer)
+                return NULL;
+            decl = located_stmt(stmt_let(name.start, name.length, initializer), name);
+            if (decl)
+                decl->as.let.type = let_type;
+            else
+                expr_free(initializer);
+            match(parser, TOKEN_SEMICOLON);
+        } else {
+            set_error_expected(parser, "declaration after 'pub'");
+            return NULL;
+        }
+        if (decl)
+            decl->is_pub = 1;
+        return decl;
     }
     if (match(parser, TOKEN_STRUCT))
         return parse_aggregate_decl(parser, 0, 0);
@@ -1956,19 +2548,38 @@ Stmt *parser_parse_statement(Parser *parser){
                 return NULL;
             }
         }
+        char *module_alias = NULL;
+        if (parser->current.kind == TOKEN_IDENT && parser->current.length == 2 &&
+            parser->current.start[0] == 'a' && parser->current.start[1] == 's'){
+            advance(parser);
+            Token alias_token = parser->current;
+            if (!match(parser, TOKEN_IDENT)){
+                set_error_expected(parser, "module alias");
+                free(relative);
+                return NULL;
+            }
+            module_alias = copy_range(parser, alias_token.start, alias_token.length);
+            if (!module_alias){
+                free(relative);
+                return NULL;
+            }
+        }
         char *resolved = join_path(parser->base_dir, relative);
         if (!resolved){
+            free(module_alias);
             free(relative);
             return NULL;
         }
         char *canonical = canonical_path(resolved);
         match(parser, TOKEN_SEMICOLON);
         if (!canonical){
+            free(module_alias);
             free(resolved);
             free(relative);
             return NULL;
         }
         if (parser->imports && import_stack_contains(parser->imports, canonical)){
+            free(module_alias);
             free(canonical);
             free(resolved);
             free(relative);
@@ -1984,6 +2595,7 @@ Stmt *parser_parse_statement(Parser *parser){
             resolved = dup_range(relative, strlen(relative));
             canonical = resolved ? canonical_path(resolved) : NULL;
             if (!resolved || !canonical){
+                free(module_alias);
                 free(resolved);
                 free(canonical);
                 free(relative);
@@ -2042,6 +2654,7 @@ Stmt *parser_parse_statement(Parser *parser){
         memset(&child, 0, sizeof(child));
         child.lexer = &child_lexer;
         child.imports = parser->imports;
+        child.module_prefix = module_alias;
         {
             const char *slash = strrchr(resolved, '/');
             child.base_dir = slash ? dup_range(resolved, (size_t)(slash - resolved)) : dup_range(".", 1);
@@ -2074,9 +2687,16 @@ Stmt *parser_parse_statement(Parser *parser){
                 set_error(parser, child.error_message ? child.error_message : "import parse error");
             return NULL;
         }
+        if (module_alias){
+            prefix_import_names(items, count, module_alias);
+            parser_add_module_alias(parser, module_alias);
+        }
+        stamp_module_visibility(items, count);
         Stmt *block = located_stmt(stmt_block(items, count), import_token);
         if (block){
             block->is_import = 1;
+            block->import_alias = module_alias;
+            module_alias = NULL;
             {
                 size_t plen = strlen(relative);
                 block->import_path = malloc(plen + 1);
@@ -2085,6 +2705,7 @@ Stmt *parser_parse_statement(Parser *parser){
             }
         }
         free(relative);
+        free(module_alias);
         if (!block){
             for (size_t i = 0; i < count; i++)
                 stmt_free(items[i]);

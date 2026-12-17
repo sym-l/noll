@@ -130,6 +130,8 @@ typedef struct {
     int defined;
     int duplicate;
     int layout_state;
+    int is_private;
+    int module_id;
 } NollNominal;
 void noll_types_reset(void);
 int noll_types_find(const char *name, size_t length);
@@ -137,6 +139,7 @@ int noll_types_find_or_create(const char *name, size_t length);
 const NollNominal *noll_types_nominal(int id);
 int noll_types_define(int id, int is_union, int is_enum, NollType underlying,
                      NollField *fields, size_t field_count);
+void noll_types_set_visibility(int id, int is_private, int module_id);
 int noll_types_layout(int id);
 int noll_type_ref_size_align(NollTypeRef type, size_t *size, size_t *alignment);
 const NollField *noll_types_field(int nominal_id, const char *name, size_t length);

@@ -64,6 +64,8 @@ typedef enum {
     TOKEN_WHILE,
     TOKEN_MATCH,
     TOKEN_IMPORT,
+    TOKEN_PUB,
+    TOKEN_DEFER,
     TOKEN_QUESTION,
     TOKEN_FATARROW,
     TOKEN_FOR,

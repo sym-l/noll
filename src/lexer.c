@@ -134,6 +134,10 @@ static TokenKind identifier_type(const char *start, size_t length){
         return TOKEN_MATCH;
     if (length == 6 && memcmp(start, "import", 6) == 0)
         return TOKEN_IMPORT;
+    if (length == 3 && memcmp(start, "pub", 3) == 0)
+        return TOKEN_PUB;
+    if (length == 5 && memcmp(start, "defer", 5) == 0)
+        return TOKEN_DEFER;
     if (length == 5 && memcmp(start, "const", 5) == 0)
         return TOKEN_IDENT;
     return TOKEN_IDENT;

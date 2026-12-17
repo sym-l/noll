@@ -264,8 +264,12 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
     if (!stmt)
         return;
     if (stmt->is_import){
-        if (stmt->import_path)
-            fprintf(stream, "import \"%s\";", stmt->import_path);
+        if (stmt->import_path){
+            if (stmt->import_alias)
+                fprintf(stream, "import \"%s\" as %s;", stmt->import_path, stmt->import_alias);
+            else
+                fprintf(stream, "import \"%s\";", stmt->import_path);
+        }
         return;
     }
     switch (stmt->kind){
@@ -284,6 +288,8 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         fputs(";", stream);
         break;
     case STMT_LET:
+        if (stmt->is_pub)
+            fputs("pub ", stream);
         fprintf(stream, "let %s", stmt->as.let.name ? stmt->as.let.name : "");
         if (!noll_type_ref_is_invalid(stmt->as.let.type)){
             char typebuf[256];
@@ -296,6 +302,8 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         fputs(";", stream);
         break;
     case STMT_FUNCTION:
+        if (stmt->is_pub)
+            fputs("pub ", stream);
         fprintf(stream, "fn %s", stmt->as.function.name ? stmt->as.function.name : "");
         print_params(stream, stmt);
         if (!noll_type_ref_is_invalid(stmt->as.function.return_type)){
@@ -306,6 +314,8 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         print_block_body(stream, stmt->as.function.body, depth);
         break;
     case STMT_EXTERN:
+        if (stmt->is_pub)
+            fputs("pub ", stream);
         fprintf(stream, "extern \"C\" fn %s", stmt->as.function.name ? stmt->as.function.name : "");
         print_params(stream, stmt);
         if (!noll_type_ref_is_invalid(stmt->as.function.return_type)){
@@ -317,6 +327,8 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         break;
     case STMT_AGGREGATE: {
         const NollNominal *entry = noll_types_nominal(stmt->as.aggregate.nominal_id);
+        if (stmt->is_pub)
+            fputs("pub ", stream);
         fprintf(stream, "%s %s", stmt->as.aggregate.is_union ? "union" : stmt->as.aggregate.is_enum ? "enum" : "struct",
                 stmt->as.aggregate.name ? stmt->as.aggregate.name : "");
         if (stmt->as.aggregate.is_enum)
@@ -425,6 +437,10 @@ static void print_stmt_at(FILE *stream, const Stmt *stmt, int depth){
         break;
     case STMT_CONTINUE:
         fputs("continue;", stream);
+        break;
+    case STMT_DEFER:
+        fputs("defer ", stream);
+        print_stmt_at(stream, stmt->as.defer_stmt.stmt, depth);
         break;
     default:
         fputs("/* stmt */", stream);
