@@ -28,7 +28,7 @@ machine-code encoder, and an ELF64 writer). The test suite
 runs identical programs through every layer and compares the
 results, which is how the layers are kept in agreement.
 
-The driver still reports version 1.0.0. This document describes
+The driver still reports version 1.1.0. This document describes
 the implementation as it is today; if a sentence here disagrees
 with the code, the code is right and the document is a bug.
 
@@ -146,7 +146,7 @@ Usage: noll [options] input.noll [-o output]
        noll --help
 ```
 
-`noll --version` prints `noll 1.0.0`. A normal compilation takes a
+`noll --version` prints `noll 1.1.0`. A normal compilation takes a
 `.noll` source file and produces a native Linux x86-64 executable
 that prints the program's result:
 
@@ -723,7 +723,7 @@ x86-64 Linux with the System V AMD64 ABI and ELF64, and the
 machine-code execution tests are guarded accordingly. Linking
 native executables uses the system C compiler and `ar`, so a
 working binutils/libc toolchain is required for that part. There
-is no Windows, macOS, ARM, or freestanding support in 1.0.0, and
+is no Windows, macOS, ARM, or freestanding support in 1.1.0, and
 the emitted code does not use the red zone, so it is safe to call
 from ordinary System V code.
 
@@ -762,10 +762,11 @@ dangling pointer is undefined behavior in native code (the
 interpreters report some of these cases as runtime errors
 instead).
 
-Imports splice files into one scope: there are no namespaces or
-visibility yet, cyclic imports are rejected, and imported names
-share the program's single namespace, so library authors prefix
-their names.
+Imports splice files into one scope by default. An aliased import
+(`import "path" as ns;`) prefixes that file's top-level names with
+`ns.`, and `pub` on a declaration makes it visible to importers
+while unprefixed declarations stay private to the aliased module.
+Cyclic imports are rejected either way.
 
 The allocator's interval hull is conservative and can spill more
 than a path-sensitive allocator would. Rewriting can fail with

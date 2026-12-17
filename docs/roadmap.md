@@ -223,24 +223,21 @@ enum pair following the `Ok`/`Err` one-payload convention.
 There are no generic result types by design; `examples/result.noll`
 shows the pattern.
 
-## Next: C library examples
+## Done: C library interop examples
 
-A NOLL program calling a libc function that takes a struct by
-value through a real header-shaped declaration. Acceptance: the
-struct-taking libc call working end to end.
+Aggregate arguments/returns through the System V classification,
+function pointers both ways, and real libc calls (`puts`,
+`fopen`/`fread`/`fwrite` via `std/io.noll`) work end to end;
+see `docs/c-interop.md` and `examples/`.
 
 ## Then: modules, separate compilation, and the library
 
-Module declarations, imports with visibility, `-c` object output
-through the existing ELF writer, interface-derived rebuilds, and
-`std.io`, `std.string`, `std.memory`, and `std.file` written in
-NOLL on top of the runtime primitives. The `print`/`input` builtins
-are redesigned into typed library functions here, with the old
-spellings kept as deprecated aliases until the migration document
-says otherwise. Acceptance: the example applications from the
-design brief in `examples/` — argument parser, file reader, file
-copier, string utility, grep-like tool — each compiled from
-multiple files and run against the system utilities they mirror.
+Aliased imports with `pub` visibility, `-c` object output, and
+`std.io`/`std.string`/`std.memory` are in. Separate compilation
+with interface-derived rebuilds and the remaining stdlib surface
+(`std.file` directory listing, env/args as typed library
+functions) are the next library steps; `print`/`input` remain as
+built-ins alongside them.
 
 ## Performance work, interleaved
 

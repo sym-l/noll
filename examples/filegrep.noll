@@ -1,0 +1,51 @@
+// filegrep: prints lines containing a fixed needle.
+// Path and needle are embedded; see std/io for the primitives.
+import "std/io.noll";
+import "std/string.noll";
+
+extern "C" fn putchar(c: i64) -> i32;
+
+fn contains(hay: *const char, needle: *const char) -> bool {
+    if (needle[0] == '\0') { return true; }
+    let i: i64 = 0;
+    while (hay[i] != '\0') {
+        let j: i64 = 0;
+        let ok: bool = true;
+        while (needle[j] != '\0') {
+            if (hay[i + j] != needle[j]) { ok = false; break; }
+            j = j + 1;
+        }
+        if (ok) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i32 {
+    let data: *u8 = file_read_all("/tmp/noll_filecat_sample.txt");
+    if (data == null) { return 1; }
+    let size: i64 = file_size("/tmp/noll_filecat_sample.txt");
+    if (size < 0) { free(data); return 2; }
+    let found: bool = false;
+    let line_start: i64 = 0;
+    let i: i64 = 0;
+    while (i <= size) {
+        let at_end: bool = data[i] == 0 || i == size;
+        if (data[i] == 10 || at_end) {
+            let saved: u8 = data[i];
+            data[i] = 0;
+            if (contains(ptr_add(data, line_start), "filecat")) {
+                let k: i64 = line_start;
+                while (k < i) { putchar(to_i64(data[k])); k = k + 1; }
+                putchar(10);
+                found = true;
+            }
+            data[i] = saved;
+            line_start = i + 1;
+        }
+        i = i + 1;
+    }
+    free(data);
+    if (found == false) { return 3; }
+    return 0;
+}

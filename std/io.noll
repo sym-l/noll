@@ -1,0 +1,74 @@
+// std.io: file and environment helpers over the hosted runtime.
+// Import with: import "std/io.noll";
+// These are thin wrappers over the C library through extern
+// declarations; they exist so programs do not reopen the same
+// declarations in every file. Errors are reported as false /
+// null / -1 rather than panicking, so callers decide policy.
+
+extern "C" fn fopen(path: *const char, mode: *const char) -> *u8;
+extern "C" fn fclose(f: *u8) -> i32;
+extern "C" fn fread(ptr: *u8, size: i64, nmemb: i64, f: *u8) -> i64;
+extern "C" fn fwrite(ptr: *u8, size: i64, nmemb: i64, f: *u8) -> i64;
+extern "C" fn fseek(f: *u8, offset: i64, whence: i32) -> i32;
+extern "C" fn ftell(f: *u8) -> i64;
+extern "C" fn fflush(f: *u8) -> i32;
+extern "C" fn remove(path: *const char) -> i32;
+extern "C" fn rename(oldpath: *const char, newpath: *const char) -> i32;
+extern "C" fn getenv(name: *const char) -> *const char;
+extern "C" fn access(path: *const char, mode: i32) -> i32;
+extern "C" fn mkdir(path: *const char, mode: i32) -> i32;
+
+fn file_exists(path: *const char) -> bool {
+    return access(path, 0) == 0;
+}
+
+fn file_size(path: *const char) -> i64 {
+    let f: *u8 = fopen(path, "rb");
+    if (f == null) { return -1; }
+    if (fseek(f, 0, 2) != 0) { fclose(f); return -1; }
+    let size: i64 = ftell(f);
+    fclose(f);
+    return size;
+}
+
+// Reads a whole file into a fresh allocation (null-terminated
+// for convenience; size includes the terminator slot).
+fn file_read_all(path: *const char) -> *u8 {
+    let size: i64 = file_size(path);
+    if (size < 0) { return null; }
+    let f: *u8 = fopen(path, "rb");
+    if (f == null) { return null; }
+    let buf: *u8 = alloc(size + 1);
+    if (buf == null) { fclose(f); return null; }
+    let got: i64 = fread(buf, 1, size, f);
+    fclose(f);
+    if (got != size) { free(buf); return null; }
+    buf[size] = 0;
+    return buf;
+}
+
+fn file_write_all(path: *const char, data: *u8, size: i64) -> bool {
+    let f: *u8 = fopen(path, "wb");
+    if (f == null) { return false; }
+    let wrote: i64 = fwrite(data, 1, size, f);
+    let ok: bool = wrote == size;
+    if (fflush(f) != 0) { fclose(f); return false; }
+    fclose(f);
+    return ok;
+}
+
+fn file_delete(path: *const char) -> bool {
+    return remove(path) == 0;
+}
+
+fn file_rename(oldpath: *const char, newpath: *const char) -> bool {
+    return rename(oldpath, newpath) == 0;
+}
+
+fn env_get(name: *const char) -> *const char {
+    return getenv(name);
+}
+
+fn dir_make(path: *const char) -> bool {
+    return mkdir(path, 511) == 0;
+}
