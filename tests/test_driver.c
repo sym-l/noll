@@ -114,7 +114,7 @@ static void test_help_version_and_invalid(void){
     assert(file_contains(out_path, "Usage: noll"));
     snprintf(cmd, sizeof(cmd), "%s --version > %s", compiler, out_path);
     assert(run_command(cmd) == 0);
-    assert(file_contains(out_path, "noll 1.0.0"));
+    assert(file_contains(out_path, "noll 1.1.0"));
     tmp_path(err_path, sizeof(err_path), "noll_driver_err.txt");
     snprintf(cmd, sizeof(cmd), "%s --bogus 2> %s", compiler, err_path);
     assert(run_command(cmd) != 0);
