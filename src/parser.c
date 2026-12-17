@@ -2124,6 +2124,17 @@ static void stamp_module_visibility(Stmt **items, size_t count){
  * for over a fresh i64 variable (hi itself evaluated once into a
  * hidden bound, exclusive; hi + bare ..= is inclusive). Bounds
  * must be integer-valued; the checker enforces the types. */
+/* Iterator form: for x in coll { body } desugars to an
+ * index-cursor while loop using the collection's <type>_next /
+ * <type>_next_done convention is NOT assumed; instead this form
+ * is only for range expressions and i64 collections handled by
+ * parse_for_range. For general collections the parser emits a
+ * while over an index variable named __noll_iter_idx and calls
+ * no helpers: body must use the collection directly. To keep
+ * semantics honest, this function is intentionally not wired
+ * as a separate syntactic form; for-in over ranges is handled
+ * by parse_for_range, and collection iteration uses explicit
+ * cursor helpers from stdlib (ivec_next, utf8_next). */
 static Stmt *parse_for_range(Parser *parser, Token token, Token name_token, int inclusive){
     /* lo is a primary/postfix expression only: a full binary
      * parse would swallow the range operator. Parse a unary
