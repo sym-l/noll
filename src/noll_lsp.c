@@ -16,7 +16,10 @@
  * default, UTF-8 when the client offers it). */
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
+#include <dirent.h>
 #include <stdarg.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -446,15 +449,26 @@ static char *first_type_ident(const char *type_text){
     return xstrdup_range("", "");
 }
 static char *decl_type_name_of(const char *signature, const char *name_start_off){
-    /* For `let x: Type = ...`: first ':' after the name, then type. */
+    /* For `let x: Type = ...`: full type text after the first ':'
+     * following the name, up to '=' or ';' (e.g. `mx.Vec2`, `*i64`). */
     const char *colon = strchr(signature, ':');
     const char *name_at = NULL;
     if (name_start_off) name_at = strstr(signature, name_start_off);
+    const char *type_start = NULL;
     if (name_at && colon && colon > name_at)
-        return first_type_ident(colon + 1);
-    if (colon)
-        return first_type_ident(colon + 1);
-    return xstrdup_range("", "");
+        type_start = colon + 1;
+    else if (colon)
+        type_start = colon + 1;
+    if (!type_start)
+        return xstrdup_range("", "");
+    const char *end = type_start;
+    int depth = 0;
+    while (*end && !(depth == 0 && (*end == '=' || *end == ';'))){
+        if (*end == '(' || *end == '[' || *end == '{') depth++;
+        else if (*end == ')' || *end == ']' || *end == '}') depth--;
+        end++;
+    }
+    return xstrdup_trim_range(type_start, end);
 }
 /* Split [start,end) at top-level commas (and ';' when semi!=0). */
 typedef struct { const char *start, *end; } Range;
@@ -1447,6 +1461,11 @@ static void hover_md_decl(const Decl *d, SB *out){
     if (strstr(d->kind, "fn"))
         sb_printf(out, "\nSətir %ld. Gövdə %ld-ci sətirdə bitir.", d->line + 1, d->end_line + 1);
 }
+static void hover_md_decl_src(const Decl *d, SB *out, const char *src){
+    hover_md_decl(d, out);
+    if (src && src[0])
+        sb_printf(out, "\n\n**Fayl:** `%s`", src);
+}
 /* Operator/symbol at position (for hover when no identifier). */
 static const char *symbol_at(const char *doc, long line, long ch, long *start_byte){
     static const char *ops[] = {"..=","->","=>","==","!=","<=",">=","&&","||","..",NULL};
@@ -1599,11 +1618,9 @@ static const char *resolve_var_type(const DeclIndex *idx, const char *var){
             return d->type_name;
         for (size_t pi = 0; pi < d->param_count; pi++){
             if (strcmp(d->params[pi].name, var) == 0){
-                /* params store full type text; harvest ident lazily via static buffer? caller copies */
-                static char buf[128];
-                char *t = first_type_ident(d->params[pi].type ? d->params[pi].type : "");
-                snprintf(buf, sizeof(buf), "%s", t ? t : "");
-                free(t);
+                /* params store the full type text (may be `mx.Vec2`) */
+                static char buf[256];
+                snprintf(buf, sizeof(buf), "%s", d->params[pi].type ? d->params[pi].type : "");
                 return buf;
             }
         }
@@ -1637,12 +1654,28 @@ static int find_call_context(const char *doc, long cursor_off, char **name_out, 
                 f->name = NULL;
                 f->nlen = 0;
                 f->commas = 0;
-                if (*p == '(' && last_start && last_end >= 0){
-                    /* name valid only if only whitespace between ident end and '(' */
-                    int only_ws = 1;
-                    for (long q = last_end; doc + q < p; q++)
-                        if (doc[q] != ' ' && doc[q] != '\t') only_ws = 0;
-                    if (only_ws){ f->name = last_start; f->nlen = (size_t)(last_end - (long)(last_start - doc)); }
+                if (*p == '('){
+                    /* Qualified names allowed: `mx.double_it(` — scan
+                     * back over the identifier and an optional
+                     * `receiver.` prefix. */
+                    const char *q = p;
+                    while (q > doc && (q[-1] == ' ' || q[-1] == '\t')) q--;
+                    const char *id_end = q;
+                    while (q > doc && is_ident_char((unsigned char)q[-1])) q--;
+                    if (q < id_end){
+                        const char *name_start = q;
+                        const char *r = q;
+                        while (r > doc && (r[-1] == ' ' || r[-1] == '\t')) r--;
+                        if (r > doc && r[-1] == '.'){
+                            const char *r2 = r - 1;
+                            const char *recv_end = r2;
+                            while (r2 > doc && is_ident_char((unsigned char)r2[-1])) r2--;
+                            if (r2 < recv_end)
+                                name_start = r2;
+                        }
+                        f->name = name_start;
+                        f->nlen = (size_t)(id_end - name_start);
+                    }
                 }
                 sp++;
             }
@@ -1660,6 +1693,8 @@ static int find_call_context(const char *doc, long cursor_off, char **name_out, 
             last_start = NULL;
         p++;
     }
+    (void)last_start;
+    (void)last_end;
     for (int i = sp - 1; i >= 0; i--){
         if (stack[i].kind == '(' && stack[i].name){
             *name_out = xstrdup_range(stack[i].name, stack[i].name + stack[i].nlen);
@@ -1873,11 +1908,32 @@ static char *build_folding_ranges(const char *doc){
 }
 
 /* ---------- multi-document store ---------- */
+/* One imported file: parsed lazily from disk (or from the open
+ * editor buffer when that file is open), refreshed on mtime /
+ * version change so library intelligence stays current. */
+typedef struct ImportedFile {
+    char *imp;            /* path as written in the import */
+    char *alias;          /* NULL for spliced imports */
+    char *path;           /* resolved normalized filesystem path, NULL if unresolved */
+    char *uri;            /* file:// uri of path */
+    char *text;
+    DeclIndex index;
+    long mtime;           /* disk mtime when last read (0 when from_open) */
+    long source_version;  /* open-doc version when from_open */
+    int from_open;
+} ImportedFile;
 typedef struct {
     char *uri;
     char *text;
     DeclIndex index;
+    long version;         /* bumped on each edit */
+    ImportedFile *imports;
+    size_t import_count, import_cap;
 } LspDoc;
+/* Server-wide document store (the server is single-threaded). */
+static LspDoc *g_docs = NULL;
+static size_t g_doc_count = 0, g_doc_cap = 0;
+static const char *g_exe_path = NULL;
 static int find_doc(LspDoc *docs, size_t count, const char *uri){
     if (!uri) return -1;
     for (size_t i = 0; i < count; i++)
@@ -1885,9 +1941,678 @@ static int find_doc(LspDoc *docs, size_t count, const char *uri){
             return (int)i;
     return -1;
 }
+static void rebuild_doc_imports(LspDoc *doc);
 static void doc_rebuild(LspDoc *doc){
     index_free(&doc->index);
     build_index(doc->text ? doc->text : "", &doc->index);
+    rebuild_doc_imports(doc);
+}
+/* ---------- import resolution & library intelligence ---------- */
+static char *uri_to_path(const char *uri);
+static char *normalize_path(const char *path){
+    if (!path || !path[0]) return xstrdup_range("", "");
+    int absolute = (path[0] == '/');
+    char **comps = NULL;
+    size_t count = 0, cap = 0;
+    const char *p = path;
+    while (*p){
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && *p != '/') p++;
+        size_t len = (size_t)(p - s);
+        if (len == 1 && s[0] == '.')
+            continue;
+        if (len == 2 && s[0] == '.' && s[1] == '.'){
+            if (count > 0 && strcmp(comps[count - 1], "..") != 0){
+                free(comps[--count]);
+                continue;
+            }
+            if (absolute)
+                continue;
+        }
+        if (count == cap){ cap = cap ? cap * 2 : 16; comps = realloc(comps, cap * sizeof(*comps)); if (!comps) return xstrdup_range(path, path + strlen(path)); }
+        comps[count++] = xstrdup_range(s, s + len);
+    }
+    SB sb;
+    sb_init(&sb);
+    if (absolute) sb_addc(&sb, '/');
+    for (size_t i = 0; i < count; i++){
+        if (i) sb_addc(&sb, '/');
+        sb_adds(&sb, comps[i]);
+        free(comps[i]);
+    }
+    free(comps);
+    if (!sb.buf){ sb.buf = malloc(1); if (sb.buf) sb.buf[0] = '\0'; }
+    if (absolute && sb.len == 0) sb_adds(&sb, "/");
+    return sb.buf;
+}
+static char *path_dirname(const char *path){
+    const char *slash = strrchr(path, '/');
+    if (!slash) return xstrdup_range(".", ".");
+    if (slash == path) return xstrdup_range("/", "/");
+    char *out = xstrdup_range(path, slash);
+    if (out && !out[0]){ free(out); return xstrdup_range("/", "/"); }
+    return out;
+}
+static char *path_join(const char *dir, const char *name){
+    if (!name || !name[0]) return xstrdup_range(dir ? dir : "", dir ? dir + strlen(dir) : dir);
+    if (name[0] == '/') return xstrdup_range(name, name + strlen(name));
+    SB sb;
+    sb_init(&sb);
+    sb_adds(&sb, dir ? dir : ".");
+    if (sb.len == 0 || sb.buf[sb.len - 1] != '/') sb_addc(&sb, '/');
+    sb_adds(&sb, name);
+    return sb.buf;
+}
+static int is_regular_file(const char *path){
+    struct stat st;
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+static long file_mtime_of(const char *path){
+    struct stat st;
+    return (path && stat(path, &st) == 0) ? (long)st.st_mtime : 0;
+}
+static char *read_whole_file(const char *path){
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    SB sb;
+    sb_init(&sb);
+    char chunk[4096];
+    size_t r;
+    while ((r = fread(chunk, 1, sizeof(chunk), f)) > 0)
+        sb_addn(&sb, chunk, r);
+    fclose(f);
+    if (!sb.buf){ sb.buf = malloc(1); if (sb.buf) sb.buf[0] = '\0'; }
+    return sb.buf;
+}
+static char *uri_from_path(const char *path){
+    if (!path) return NULL;
+    SB sb;
+    sb_init(&sb);
+    sb_adds(&sb, "file://");
+    sb_adds(&sb, path);
+    return sb.buf;
+}
+/* First existing candidate wins: importer dir, cwd, each ancestor,
+ * then next to the executable (../std/... when exe is in build/). */
+static char *resolve_import_path(const char *importer_path, const char *imp){
+    if (!imp || !imp[0]) return NULL;
+    char *imp_dir = importer_path ? path_dirname(importer_path) : xstrdup_range(".", ".");
+    char *cwd_buf = getcwd(NULL, 0);
+    char *exe_dir = g_exe_path ? path_dirname(g_exe_path) : NULL;
+    char *found = NULL;
+    char *cand = path_join(imp_dir, imp);
+    char *norm = normalize_path(cand);
+    if (is_regular_file(norm)) found = norm;
+    else free(norm);
+    free(cand);
+    if (!found && cwd_buf){
+        cand = path_join(cwd_buf, imp);
+        norm = normalize_path(cand);
+        if (is_regular_file(norm)) found = norm; else free(norm);
+        free(cand);
+    }
+    if (!found){
+        char *ancestor = xstrdup_range(imp_dir, imp_dir + strlen(imp_dir));
+        for (;;){
+            cand = path_join(ancestor, imp);
+            norm = normalize_path(cand);
+            if (is_regular_file(norm)){ found = norm; free(cand); break; }
+            free(norm);
+            free(cand);
+            char *parent = path_dirname(ancestor);
+            int same = strcmp(parent, ancestor) == 0;
+            free(ancestor);
+            ancestor = parent;
+            if (same) break;
+        }
+        free(ancestor);
+    }
+    if (!found && exe_dir){
+        const char *suffixes[] = {"%s/%s", "%s/../%s", "%s/../../%s", NULL};
+        for (int i = 0; suffixes[i] && !found; i++){
+            char buf[4096];
+            snprintf(buf, sizeof(buf), suffixes[i], exe_dir, imp);
+            norm = normalize_path(buf);
+            if (is_regular_file(norm)) found = norm; else free(norm);
+        }
+    }
+    free(imp_dir);
+    free(cwd_buf);
+    free(exe_dir);
+    return found;
+}
+static void imported_free_entry(ImportedFile *e){
+    free(e->imp);
+    free(e->alias);
+    free(e->path);
+    free(e->uri);
+    free(e->text);
+    index_free(&e->index);
+    memset(e, 0, sizeof(*e));
+}
+static void free_doc_imports(LspDoc *doc){
+    if (!doc) return;
+    for (size_t i = 0; i < doc->import_count; i++)
+        imported_free_entry(&doc->imports[i]);
+    free(doc->imports);
+    doc->imports = NULL;
+    doc->import_count = doc->import_cap = 0;
+}
+/* Parse import statements from text into a fresh entry array. */
+static size_t parse_import_list(const char *text, ImportedFile **out){
+    ImportedFile *arr = NULL;
+    size_t count = 0, cap = 0;
+    const char *p = text ? text : "";
+    while (*p){
+        if (*p == '"'){ p = skip_string(p); continue; }
+        if (*p == '\''){ p = skip_char_literal(p); continue; }
+        if (p[0] == '/' && p[1] == '/'){ p = skip_line_comment(p); continue; }
+        if (!is_ident_start((unsigned char)*p)){ p++; continue; }
+        const char *ws = p;
+        while (is_ident_char((unsigned char)*p)) p++;
+        if (!word_eq(ws, (size_t)(p - ws), "import"))
+            continue;
+        const char *q = skip_ws(p);
+        if (*q != '"') continue;
+        const char *close = skip_string(q);
+        const char *content_end = close;
+        if (content_end > q + 1 && content_end[-1] == '"') content_end--;
+        char *imp = xstrdup_range(q + 1, content_end);
+        char *alias = NULL;
+        const char *r = skip_ws(close);
+        if (is_ident_start((unsigned char)*r)){
+            const char *as_end = r;
+            while (is_ident_char((unsigned char)*as_end)) as_end++;
+            if (word_eq(r, (size_t)(as_end - r), "as")){
+                const char *a = skip_ws(as_end);
+                if (is_ident_start((unsigned char)*a)){
+                    const char *a_end = a;
+                    while (is_ident_char((unsigned char)*a_end)) a_end++;
+                    alias = xstrdup_range(a, a_end);
+                }
+            }
+        }
+        if (count == cap){
+            size_t next = cap ? cap * 2 : 4;
+            ImportedFile *grown = realloc(arr, next * sizeof(*grown));
+            if (!grown){ free(imp); free(alias); break; }
+            arr = grown;
+            cap = next;
+        }
+        ImportedFile *e = &arr[count];
+        memset(e, 0, sizeof(*e));
+        e->imp = imp;
+        e->alias = alias;
+        count++;
+        p = close;
+    }
+    *out = arr;
+    return count;
+}
+static void imported_reload(ImportedFile *e){
+    index_free(&e->index);
+    free(e->text);
+    e->text = NULL;
+    e->from_open = 0;
+    e->mtime = 0;
+    e->source_version = -1;
+    if (!e->path)
+        return;
+    int oi = e->uri ? find_doc(g_docs, g_doc_count, e->uri) : -1;
+    if (oi >= 0){
+        e->text = xstrdup_range(g_docs[oi].text ? g_docs[oi].text : "", (g_docs[oi].text ? g_docs[oi].text : "") + strlen(g_docs[oi].text ? g_docs[oi].text : ""));
+        e->from_open = 1;
+        e->source_version = g_docs[oi].version;
+    } else {
+        e->text = read_whole_file(e->path);
+        e->mtime = file_mtime_of(e->path);
+    }
+    build_index(e->text ? e->text : "", &e->index);
+}
+static void rebuild_doc_imports(LspDoc *doc){
+    free_doc_imports(doc);
+    if (!doc || !doc->text)
+        return;
+    char *doc_path = uri_to_path(doc->uri);
+    ImportedFile *arr = NULL;
+    size_t count = parse_import_list(doc->text, &arr);
+    doc->imports = arr;
+    doc->import_count = count;
+    doc->import_cap = count;
+    /* BFS: resolve each entry, then append its own imports (transitive). */
+    for (size_t i = 0; i < doc->import_count; i++){
+        ImportedFile *e = &doc->imports[i];
+        const char *base = (i == 0 || e->path) ? NULL : NULL;
+        (void)base;
+        /* importer path: the doc itself for direct imports; for
+         * appended (transitive) entries path was resolved when queued */
+        if (!e->path){
+            const char *importer = doc_path;
+            char *resolved = resolve_import_path(importer, e->imp);
+            e->path = resolved;
+        }
+        if (e->path){
+            e->uri = uri_from_path(e->path);
+            imported_reload(e);
+        }
+        if (e->text && e->path){
+            ImportedFile *subs = NULL;
+            size_t nsubs = parse_import_list(e->text, &subs);
+            for (size_t si = 0; si < nsubs; si++){
+                char *resolved = resolve_import_path(e->path, subs[si].imp);
+                int duplicate = 0;
+                if (resolved){
+                    for (size_t k = 0; k < doc->import_count; k++)
+                        if (doc->imports[k].path && strcmp(doc->imports[k].path, resolved) == 0){ duplicate = 1; break; }
+                }
+                if (duplicate){
+                    free(resolved);
+                    imported_free_entry(&subs[si]);
+                    continue;
+                }
+                subs[si].path = resolved;
+                if (doc->import_count == doc->import_cap){
+                    size_t next = doc->import_cap ? doc->import_cap * 2 : 8;
+                    ImportedFile *grown = realloc(doc->imports, next * sizeof(*grown));
+                    if (!grown){ imported_free_entry(&subs[si]); continue; }
+                    doc->imports = grown;
+                    doc->import_cap = next;
+                    e = &doc->imports[i];
+                }
+                doc->imports[doc->import_count++] = subs[si];
+            }
+            free(subs);
+        }
+    }
+    free(doc_path);
+}
+static void refresh_doc_imports(LspDoc *doc){
+    if (!doc) return;
+    for (size_t i = 0; i < doc->import_count; i++){
+        ImportedFile *e = &doc->imports[i];
+        if (!e->path)
+            continue;
+        int oi = e->uri ? find_doc(g_docs, g_doc_count, e->uri) : -1;
+        if (oi >= 0){
+            if (!e->from_open || e->source_version != g_docs[oi].version)
+                imported_reload(e);
+        } else if (e->from_open) {
+            imported_reload(e);
+        } else {
+            long mt = file_mtime_of(e->path);
+            if (mt != e->mtime && mt != 0)
+                imported_reload(e);
+        }
+    }
+}
+static ImportedFile *find_import_by_alias(LspDoc *doc, const char *alias){
+    if (!doc || !alias) return NULL;
+    for (size_t i = 0; i < doc->import_count; i++)
+        if (doc->imports[i].alias && strcmp(doc->imports[i].alias, alias) == 0)
+            return &doc->imports[i];
+    return NULL;
+}
+typedef struct {
+    const Decl *decl;
+    const char *uri;    /* document uri (or file uri for imports) */
+    const char *path;   /* display path for hover footers */
+    const char *text;   /* text the decl's columns refer to */
+} DeclHit;
+static int decl_hit_in_index(const DeclIndex *idx, const char *word, size_t len,
+                             const char *uri, const char *path, const char *text, DeclHit *hit){
+    const Decl *d = idx ? find_decl(idx, word, len) : NULL;
+    if (!d) return 0;
+    hit->decl = d;
+    hit->uri = uri;
+    hit->path = path;
+    hit->text = text;
+    return 1;
+}
+/* Plain (unqualified) name lookup: own declarations first, then
+ * spliced (non-alias) imports in order. */
+static int resolve_plain_decl(LspDoc *doc, const char *word, DeclHit *hit){
+    if (!doc || !word) return 0;
+    if (decl_hit_in_index(&doc->index, word, strlen(word), doc->uri, doc->uri, doc->text ? doc->text : "", hit))
+        return 1;
+    for (size_t i = 0; i < doc->import_count; i++){
+        ImportedFile *e = &doc->imports[i];
+        if (e->alias) continue;
+        if (decl_hit_in_index(&e->index, word, strlen(word), e->uri, e->path, e->text ? e->text : "", hit))
+            return 1;
+    }
+    return 0;
+}
+static int resolve_type_hit(LspDoc *doc, const char *type_name, DeclHit *hit){
+    if (!doc || !type_name || !type_name[0]) return 0;
+    while (*type_name == '*' || *type_name == ' ') type_name++;
+    if (strncmp(type_name, "const", 5) == 0){
+        type_name += 5;
+        while (*type_name == '*' || *type_name == ' ') type_name++;
+    }
+    {
+        char *bare = first_type_ident(type_name);
+        int found = 0;
+        if (bare && bare[0] && strcmp(bare, type_name) != 0)
+            found = resolve_type_hit(doc, bare, hit);
+        free(bare);
+        if (found) return 1;
+    }
+    const Decl *d = find_type_decl(&doc->index, type_name);
+    if (d){
+        hit->decl = d; hit->uri = doc->uri; hit->path = doc->uri; hit->text = doc->text ? doc->text : "";
+        return 1;
+    }
+    for (size_t i = 0; i < doc->import_count; i++){
+        ImportedFile *e = &doc->imports[i];
+        d = find_type_decl(&e->index, type_name);
+        if (d){
+            hit->decl = d; hit->uri = e->uri; hit->path = e->path; hit->text = e->text ? e->text : "";
+            return 1;
+        }
+    }
+    return 0;
+}
+/* Owner type decl for `receiver.member`: receiver may be a type
+ * name, a variable (its annotated type is used), or an alias.Type. */
+static const Decl *owner_type_for_receiver(LspDoc *doc, const char *receiver, DeclHit *hit){
+    if (hit) memset(hit, 0, sizeof(*hit));
+    if (!doc || !receiver || !receiver[0]) return NULL;
+    DeclHit h;
+    if (resolve_type_hit(doc, receiver, &h)){
+        if (hit) *hit = h;
+        return h.decl;
+    }
+    /* variable of some annotated type (own file, then imports) */
+    const DeclIndex *indexes[64];
+    size_t ni = 0;
+    indexes[ni++] = &doc->index;
+    for (size_t i = 0; i < doc->import_count && ni < 64; i++)
+        indexes[ni++] = &doc->imports[i].index;
+    for (size_t i = 0; i < ni; i++){
+        const char *rt = resolve_var_type(indexes[i], receiver);
+        if (!rt || !rt[0]) continue;
+        char *tn = xstrdup_range(rt, rt + strlen(rt));
+        const Decl *owner = NULL;
+        DeclHit hh;
+        char *dot = strchr(tn, '.');
+        if (dot){
+            *dot = '\0';
+            ImportedFile *imp = find_import_by_alias(doc, tn);
+            if (imp){
+                owner = find_type_decl(&imp->index, dot + 1);
+                if (owner && hit){ hit->decl = owner; hit->uri = imp->uri; hit->path = imp->path; hit->text = imp->text ? imp->text : ""; }
+            }
+        } else if (resolve_type_hit(doc, tn, &hh)) {
+            owner = hh.decl;
+            if (hit) *hit = hh;
+        }
+        free(tn);
+        if (owner) return owner;
+    }
+    return NULL;
+}
+/* Cursor inside an import "..." string? Returns the full string
+ * content and its byte column span on the line. */
+static int import_string_at(const char *doc_text, long want_line, long want_char,
+                            char **content_out, long *cs_out, long *ce_out){
+    const char *ls = line_start_at(doc_text, want_line);
+    if (!ls) return 0;
+    long target = utf16_to_byte(ls, want_char);
+    long len = 0;
+    while (ls[len] && ls[len] != '\n') len++;
+    int in_str = 0;
+    long str_start = -1;
+    for (long i = 0; i <= len; i++){
+        char c = ls[i];
+        if (in_str){
+            if (c == '\\'){ i++; continue; }
+            if (c == '"' || c == '\0'){
+                long content_end = i;
+                if (target > str_start + 1 - 1 && target > str_start && target <= content_end){
+                    /* text before the opening quote must end with `import` */
+                    long j = str_start - 1;
+                    while (j >= 0 && (ls[j] == ' ' || ls[j] == '\t')) j--;
+                    long word_end = j;
+                    while (j >= 0 && is_ident_char((unsigned char)ls[j])) j--;
+                    if (word_end > j && word_eq(ls + j + 1, (size_t)(word_end - j), "import")){
+                        if (content_out) *content_out = xstrdup_range(ls + str_start + 1, ls + content_end);
+                        if (cs_out) *cs_out = str_start + 1;
+                        if (ce_out) *ce_out = content_end;
+                        return 1;
+                    }
+                }
+                in_str = 0;
+                if (i >= len) break;
+                continue;
+            }
+            continue;
+        }
+        if (c == '/' && i + 1 < len && ls[i + 1] == '/')
+            break;
+        if (c == '\'') { /* char literal: skip crude */
+            i++;
+            while (i < len && ls[i] != '\''){ if (ls[i] == '\\') i++; i++; }
+            continue;
+        }
+        if (c == '"'){ in_str = 1; str_start = i; }
+        if (i >= len) break;
+    }
+    return 0;
+}
+/* ---------- .noll file discovery for import completion ---------- */
+typedef struct { char **items; size_t count, cap; } StrList;
+static void strlist_push(StrList *list, char *owned){
+    if (!owned) return;
+    for (size_t i = 0; i < list->count; i++)
+        if (strcmp(list->items[i], owned) == 0){ free(owned); return; }
+    if (list->count == list->cap){
+        size_t next = list->cap ? list->cap * 2 : 32;
+        char **grown = realloc(list->items, next * sizeof(*grown));
+        if (!grown){ free(owned); return; }
+        list->items = grown;
+        list->cap = next;
+    }
+    list->items[list->count++] = owned;
+}
+static void strlist_free(StrList *list){
+    for (size_t i = 0; i < list->count; i++) free(list->items[i]);
+    free(list->items);
+    list->items = NULL;
+    list->count = list->cap = 0;
+}
+static int dir_skipped(const char *name){
+    static const char *skip[] = {".git", "build", "node_modules", ".cache", "benchmarks", NULL};
+    for (int i = 0; skip[i]; i++)
+        if (strcmp(name, skip[i]) == 0) return 1;
+    return 0;
+}
+static void walk_noll_files(const char *dir, int depth, StrList *out){
+    if (!dir || depth < 0) return;
+    DIR *handle = opendir(dir);
+    if (!handle) return;
+    struct dirent *ent;
+    while ((ent = readdir(handle)) != NULL){
+        const char *name = ent->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        char *full = path_join(dir, name);
+        struct stat st;
+        if (stat(full, &st) != 0){ free(full); continue; }
+        if (S_ISDIR(st.st_mode)){
+            if (name[0] != '.' && !dir_skipped(name) && depth > 0)
+                walk_noll_files(full, depth - 1, out);
+        } else if (S_ISREG(st.st_mode)){
+            size_t nl = strlen(name);
+            if (nl > 5 && strcmp(name + nl - 5, ".noll") == 0){
+                char *norm = normalize_path(full);
+                strlist_push(out, norm);
+            }
+        }
+        free(full);
+    }
+    closedir(handle);
+}
+static char *project_root_of(const char *dir){
+    if (!dir) return NULL;
+    char *cur = xstrdup_range(dir, dir + strlen(dir));
+    for (;;){
+        char *git = path_join(cur, ".git");
+        int has_git = access(git, F_OK) == 0;
+        free(git);
+        char *toml = path_join(cur, "noll.toml");
+        int has_toml = access(toml, F_OK) == 0;
+        free(toml);
+        char *std = path_join(cur, "std");
+        int has_std = access(std, F_OK) == 0;
+        free(std);
+        if (has_git || has_toml || has_std)
+            return cur;
+        char *parent = path_dirname(cur);
+        int same = strcmp(parent, cur) == 0;
+        free(cur);
+        cur = parent;
+        if (same) break;
+    }
+    return cur;
+}
+static char *relative_path(const char *from_dir, const char *to_path){
+    if (!from_dir || !to_path || from_dir[0] != '/' || to_path[0] != '/')
+        return xstrdup_range(to_path, to_path + strlen(to_path));
+    char *from_copy = xstrdup_range(from_dir, from_dir + strlen(from_dir));
+    char *to_copy = xstrdup_range(to_path, to_path + strlen(to_path));
+    char **fc = NULL, **tc = NULL;
+    size_t fn = 0, tn = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(from_copy, "/", &save); tok; tok = strtok_r(NULL, "/", &save)){
+        if (strcmp(tok, ".") != 0){ fc = realloc(fc, (fn + 1) * sizeof(*fc)); fc[fn++] = tok; }
+    }
+    save = NULL;
+    for (char *tok = strtok_r(to_copy, "/", &save); tok; tok = strtok_r(NULL, "/", &save)){
+        if (strcmp(tok, ".") != 0){ tc = realloc(tc, (tn + 1) * sizeof(*tc)); tc[tn++] = tok; }
+    }
+    size_t common = 0;
+    while (common < fn && common < tn && strcmp(fc[common], tc[common]) == 0) common++;
+    SB sb;
+    sb_init(&sb);
+    for (size_t i = common; i < fn; i++) sb_adds(&sb, "../");
+    for (size_t i = common; i < tn; i++){
+        if (i > common) sb_addc(&sb, '/');
+        sb_adds(&sb, tc[i]);
+    }
+    free(fc);
+    free(tc);
+    free(from_copy);
+    free(to_copy);
+    if (!sb.buf){ sb.buf = malloc(1); if (sb.buf) sb.buf[0] = '\0'; }
+    return sb.buf;
+}
+static void peek_file_doc(const char *path, SB *out){
+    char *text = read_whole_file(path);
+    if (!text){
+        sb_printf(out, "Fayl oxunmadı: `%s`", path);
+        return;
+    }
+    DeclIndex tmp;
+    build_index(text, &tmp);
+    sb_printf(out, "**Fayl:** `%s`\n\n**Elanlar (%zu):**\n", path, tmp.count);
+    size_t shown = tmp.count < 10 ? tmp.count : 10;
+    for (size_t i = 0; i < shown; i++)
+        sb_printf(out, "- `%s %s`\n", tmp.items[i].kind, tmp.items[i].name);
+    if (tmp.count > shown)
+        sb_printf(out, "- … və daha %zu elan\n", tmp.count - shown);
+    index_free(&tmp);
+    free(text);
+}
+static char *build_import_path_completions(LspDoc *doc, long want_line, long want_char){
+    if (!doc || !doc->text) return NULL;
+    char *content = NULL;
+    long cs = 0, ce = 0;
+    if (!import_string_at(doc->text, want_line, want_char, &content, &cs, &ce))
+        return NULL;
+    const char *ls = line_start_at(doc->text, want_line);
+    long target = utf16_to_byte(ls, want_char);
+    char *partial = xstrdup_range(ls + cs, ls + target);
+    char *doc_path = uri_to_path(doc->uri);
+    char *doc_dir = doc_path ? path_dirname(doc_path) : xstrdup_range(".", ".");
+    StrList files;
+    memset(&files, 0, sizeof(files));
+    if (g_exe_path){
+        char *exe_dir = path_dirname(g_exe_path);
+        char *std_dir = path_join(exe_dir, "../std");
+        walk_noll_files(std_dir, 3, &files);
+        free(std_dir);
+        free(exe_dir);
+    }
+    walk_noll_files(doc_dir, 6, &files);
+    char *root = project_root_of(doc_dir);
+    if (root && strcmp(root, doc_dir) != 0)
+        walk_noll_files(root, 7, &files);
+    free(root);
+    /* last path component of the partial, for basename matching */
+    char *partial_base = xstrdup_range(partial, partial + strlen(partial));
+    {
+        char *slash = strrchr(partial_base, '/');
+        if (slash) memmove(partial_base, slash + 1, strlen(slash + 1) + 1);
+    }
+    SB r;
+    sb_init(&r);
+    sb_adds(&r, "{\"isIncomplete\":false,\"items\":[");
+    int first = 1;
+    size_t emitted = 0;
+    for (size_t i = 0; i < files.count && emitted < 200; i++){
+        const char *abs_path = files.items[i];
+        if (doc_path){
+            char *norm_doc = normalize_path(doc_path);
+            int is_self = strcmp(norm_doc, abs_path) == 0;
+            free(norm_doc);
+            if (is_self) continue;
+        }
+        char *rel = relative_path(doc_dir, abs_path);
+        const char *check_rel = rel;
+        while (strncmp(check_rel, "../", 3) == 0) check_rel += 3;
+        const char *base = strrchr(rel, '/');
+        base = base ? base + 1 : rel;
+        int matches = partial[0] == '\0' ||
+                      strncmp(rel, partial, strlen(partial)) == 0 ||
+                      strncmp(check_rel, partial, strlen(partial)) == 0 ||
+                      (partial_base[0] && strncmp(base, partial_base, strlen(partial_base)) == 0);
+        if (!matches){ free(rel); continue; }
+        if (completion_label_seen(&r, rel)){ free(rel); continue; }
+        SB md;
+        sb_init(&md);
+        if (emitted < 60)
+            peek_file_doc(abs_path, &md);
+        else
+            sb_printf(&md, "**Fayl:** `%s`", abs_path);
+        sb_printf(&r, "%s{\"label\":", first ? "" : ",");
+        sb_quoted(&r, rel);
+        sb_adds(&r, ",\"kind\":17,\"filterText\":");
+        sb_quoted(&r, rel);
+        sb_adds(&r, ",\"detail\":");
+        sb_quoted(&r, abs_path);
+        sb_adds(&r, ",\"documentation\":{\"kind\":\"markdown\",\"value\":");
+        sb_quoted(&r, md.buf ? md.buf : "");
+        sb_adds(&r, "},\"textEdit\":{\"range\":");
+        sb_range_json(&r, doc->text, want_line, cs, ce);
+        sb_adds(&r, ",\"newText\":");
+        sb_quoted(&r, rel);
+        sb_adds(&r, "}");
+        sb_printf(&r, ",\"sortText\":\"030-%s\"}", rel);
+        /* sortText contains raw rel; relpath chars are path-safe except quotes/backslash which cannot occur */
+        sb_free(&md);
+        free(rel);
+        first = 0;
+        emitted++;
+    }
+    sb_adds(&r, "]}");
+    free(partial);
+    free(partial_base);
+    free(content);
+    free(doc_path);
+    free(doc_dir);
+    strlist_free(&files);
+    return r.buf;
 }
 static char *replace_range_text(const char *text, long start, long end, const char *new_text){
     size_t tlen = strlen(text);
@@ -2222,6 +2947,13 @@ static void sb_location(SB *sb, const LspDoc *doc, long line, long cs, long ce){
     sb_range_json(sb, doc ? doc->text : "", line, cs, ce);
     sb_addc(sb, '}');
 }
+static void sb_location_ex(SB *sb, const char *uri, const char *text, long line, long cs, long ce){
+    sb_adds(sb, "{\"uri\":");
+    sb_quoted(sb, uri ? uri : "");
+    sb_adds(sb, ",\"range\":");
+    sb_range_json(sb, text ? text : "", line, cs, ce);
+    sb_addc(sb, '}');
+}
 static int parse_position(const char *body, long *line_out, long *char_out){
     const char *p = json_find_key(body, "position");
     const char *src = p ? p : body;
@@ -2240,8 +2972,10 @@ static int method_is(const char *method, const char *target){
 }
 
 int noll_lsp_run(const char *executable_path){
-    LspDoc *docs = NULL;
-    size_t doc_count = 0, doc_cap = 0;
+    g_docs = NULL;
+    g_doc_count = 0;
+    g_doc_cap = 0;
+    g_exe_path = executable_path;
     int last_idx = -1;
     for (;;){
         long length = -1;
@@ -2265,22 +2999,26 @@ int noll_lsp_run(const char *executable_path){
                        method_is(method, "textDocument/didSave"))){
             char *uri = parse_uri_of(body);
             if (uri){
-                int di = find_doc(docs, doc_count, uri);
+                int di = find_doc(g_docs, g_doc_count, uri);
                 if (di < 0){
-                    if (doc_count == doc_cap){
-                        size_t next = doc_cap ? doc_cap * 2 : 4;
-                        LspDoc *grown = realloc(docs, next * sizeof(*grown));
+                    if (g_doc_count == g_doc_cap){
+                        size_t next = g_doc_cap ? g_doc_cap * 2 : 4;
+                        LspDoc *grown = realloc(g_docs, next * sizeof(*grown));
                         if (!grown){ free(uri); free(method); free(id_raw); free(body); continue; }
-                        docs = grown;
-                        doc_cap = next;
+                        g_docs = grown;
+                        g_doc_cap = next;
                     }
-                    di = (int)doc_count++;
-                    docs[di].uri = uri;
+                    di = (int)g_doc_count++;
+                    g_docs[di].uri = uri;
                     uri = NULL;
-                    docs[di].text = xstrdup_range("", "");
-                    memset(&docs[di].index, 0, sizeof(docs[di].index));
+                    g_docs[di].text = xstrdup_range("", "");
+                    memset(&g_docs[di].index, 0, sizeof(g_docs[di].index));
+                    g_docs[di].version = 0;
+                    g_docs[di].imports = NULL;
+                    g_docs[di].import_count = 0;
+                    g_docs[di].import_cap = 0;
                 }
-                LspDoc *doc = &docs[di];
+                LspDoc *doc = &g_docs[di];
                 int changed = 0;
                 if (method_is(method, "textDocument/didChange") && json_find_key(body, "contentChanges")){
                     apply_content_changes(doc, body);
@@ -2296,6 +3034,7 @@ int noll_lsp_run(const char *executable_path){
                 }
                 free(uri);
                 if (changed){
+                    doc->version++;
                     doc_rebuild(doc);
                     last_idx = di;
                     publish_diagnostics(doc, executable_path);
@@ -2309,16 +3048,17 @@ int noll_lsp_run(const char *executable_path){
         if (method && method_is(method, "textDocument/didClose")){
             char *uri = parse_uri_of(body);
             if (uri){
-                int di = find_doc(docs, doc_count, uri);
+                int di = find_doc(g_docs, g_doc_count, uri);
                 publish_empty_diagnostics(uri);
                 if (di >= 0){
-                    index_free(&docs[di].index);
-                    free(docs[di].uri);
-                    free(docs[di].text);
-                    for (size_t i = (size_t)di + 1; i < doc_count; i++)
-                        docs[i - 1] = docs[i];
-                    doc_count--;
-                    if (last_idx >= (int)doc_count) last_idx = (int)doc_count - 1;
+                    index_free(&g_docs[di].index);
+                    free_doc_imports(&g_docs[di]);
+                    free(g_docs[di].uri);
+                    free(g_docs[di].text);
+                    for (size_t i = (size_t)di + 1; i < g_doc_count; i++)
+                        g_docs[i - 1] = g_docs[i];
+                    g_doc_count--;
+                    if (last_idx >= (int)g_doc_count) last_idx = (int)g_doc_count - 1;
                 }
                 free(uri);
             }
@@ -2335,12 +3075,13 @@ int noll_lsp_run(const char *executable_path){
         }
         /* ---- select document for this request ---- */
         char *req_uri = parse_uri_of(body);
-        int didx = req_uri ? find_doc(docs, doc_count, req_uri) : -1;
+        int didx = req_uri ? find_doc(g_docs, g_doc_count, req_uri) : -1;
         free(req_uri);
-        if (didx < 0 && doc_count > 0){
-            didx = (last_idx >= 0 && (size_t)last_idx < doc_count) ? last_idx : (int)doc_count - 1;
+        if (didx < 0 && g_doc_count > 0){
+            didx = (last_idx >= 0 && (size_t)last_idx < g_doc_count) ? last_idx : (int)g_doc_count - 1;
         }
-        LspDoc *doc = (didx >= 0 && doc_count > 0) ? &docs[didx] : NULL;
+        LspDoc *doc = (didx >= 0 && g_doc_count > 0) ? &g_docs[didx] : NULL;
+        if (doc) refresh_doc_imports(doc);
         const char *doc_text = doc && doc->text ? doc->text : "";
         const DeclIndex *index = doc ? &doc->index : NULL;
         long want_line = -1, want_char = -1;
@@ -2370,7 +3111,7 @@ int noll_lsp_run(const char *executable_path){
             sb_adds(&r,
                 "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":true}},"
                 "\"hoverProvider\":true,"
-                "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"],\"resolveProvider\":true},"
+                "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\",\"\\\"\"],\"resolveProvider\":true},"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},"
                 "\"definitionProvider\":true,"
                 "\"declarationProvider\":true,"
@@ -2393,36 +3134,79 @@ int noll_lsp_run(const char *executable_path){
             SB md;
             sb_init(&md);
             int have_md = 0;
-            if (doc && !suppressed && word){
+            if (doc && have_pos){
+                char *imp_content = NULL;
+                long ics = 0, ice = 0;
+                if (import_string_at(doc_text, want_line, want_char < 0 ? 0 : want_char, &imp_content, &ics, &ice)){
+                    (void)ics; (void)ice;
+                    char *doc_path = uri_to_path(doc->uri);
+                    char *resolved = resolve_import_path(doc_path, imp_content);
+                    free(doc_path);
+                    if (resolved){
+                        char *rtext = read_whole_file(resolved);
+                        long fsize = rtext ? (long)strlen(rtext) : 0;
+                        free(rtext);
+                        sb_printf(&md, "```noll\nimport \"%s\";\n```\n\n**Kitabxana faylı** — `%s`\n\nÖlçü: %ld bayt.\n\n", imp_content, resolved, fsize);
+                        peek_file_doc(resolved, &md);
+                        have_md = 1;
+                    } else {
+                        sb_printf(&md, "```noll\nimport \"%s\";\n```\n\n**Fayl tapılmadı** — `%s` həll olunmadı.\n\nAxtarış yerləri: faylın qovluğu, işçi qovluq, layihə kökü (`std/`, `noll.toml`, `.git` olan ən yaxın ata qovluq) və `../std/` (exe yanı).", imp_content, imp_content);
+                        have_md = 1;
+                    }
+                    free(resolved);
+                    free(imp_content);
+                }
+            }
+            if (doc && !have_md && !suppressed && word){
                 char *receiver = NULL;
                 int after_dot = preceded_by_dot(doc_text, want_line, word_cs, &receiver);
                 if (after_dot){
-                    /* field / enum variant hover */
-                    const Decl *owner = NULL;
-                    if (receiver) owner = find_type_decl(index, receiver);
-                    if (!owner && receiver){
-                        const char *tn = resolve_var_type(index, receiver);
-                        if (tn && tn[0]) owner = find_type_decl(index, tn);
-                    }
-                    const Named *mem = NULL;
-                    if (owner)
-                        for (size_t i = 0; i < owner->member_count; i++)
-                            if (strcmp(owner->members[i].name, word) == 0){ mem = &owner->members[i]; break; }
-                    if (!mem){
-                        for (size_t i = 0; i < index->count && !mem; i++){
-                            const Decl *cand = &index->items[i];
-                            if (!cand->member_count) continue;
-                            if (!strstr(cand->kind, "struct") && !strstr(cand->kind, "union") && !strstr(cand->kind, "enum")) continue;
-                            for (size_t mi = 0; mi < cand->member_count; mi++)
-                                if (strcmp(cand->members[mi].name, word) == 0){ owner = cand; mem = &cand->members[mi]; break; }
+                    ImportedFile *imp = receiver ? find_import_by_alias(doc, receiver) : NULL;
+                    if (imp){
+                        const Decl *dd = find_decl(&imp->index, word, strlen(word));
+                        if (dd){
+                            hover_md_decl_src(dd, &md, imp->path);
+                            have_md = 1;
                         }
                     }
-                    if (mem && owner){
-                        sb_printf(&md, "```noll\n%s.%s: %s\n```\n\n**%s** — %s-in %s.\n\nSətir %ld-də elan olunub.",
-                                  owner->name, mem->name, mem->type ? mem->type : "",
-                                  mem->name, owner->name,
-                                  strstr(owner->kind, "enum") ? "variantı" : "sahəsi", mem->line + 1);
-                        have_md = 1;
+                    if (!have_md){
+                        DeclHit ohit;
+                        const Decl *owner = owner_type_for_receiver(doc, receiver, &ohit);
+                        const char *owner_path = ohit.path;
+                        const Named *mem = NULL;
+                        if (owner)
+                            for (size_t i = 0; i < owner->member_count; i++)
+                                if (strcmp(owner->members[i].name, word) == 0){ mem = &owner->members[i]; break; }
+                        if (!mem){
+                            for (size_t i = 0; i < index->count && !mem; i++){
+                                const Decl *cand = &index->items[i];
+                                if (!cand->member_count) continue;
+                                if (!strstr(cand->kind, "struct") && !strstr(cand->kind, "union") && !strstr(cand->kind, "enum")) continue;
+                                for (size_t mi = 0; mi < cand->member_count; mi++)
+                                    if (strcmp(cand->members[mi].name, word) == 0){ owner = cand; mem = &cand->members[mi]; owner_path = NULL; break; }
+                            }
+                        }
+                        if (!mem){
+                            for (size_t ii = 0; ii < doc->import_count && !mem; ii++){
+                                ImportedFile *e = &doc->imports[ii];
+                                for (size_t ci = 0; ci < e->index.count && !mem; ci++){
+                                    const Decl *cand = &e->index.items[ci];
+                                    if (!cand->member_count) continue;
+                                    if (!strstr(cand->kind, "struct") && !strstr(cand->kind, "union") && !strstr(cand->kind, "enum")) continue;
+                                    for (size_t mi = 0; mi < cand->member_count; mi++)
+                                        if (strcmp(cand->members[mi].name, word) == 0){ owner = cand; mem = &cand->members[mi]; owner_path = e->path; break; }
+                                }
+                            }
+                        }
+                        if (mem && owner){
+                            sb_printf(&md, "```noll\n%s.%s: %s\n```\n\n**%s** — %s-in %s.\n\nSətir %ld-də elan olunub.",
+                                      owner->name, mem->name, mem->type ? mem->type : "",
+                                      mem->name, owner->name,
+                                      strstr(owner->kind, "enum") ? "variantı" : "sahəsi", mem->line + 1);
+                            if (owner_path)
+                                sb_printf(&md, "\n\n**Fayl:** `%s`", owner_path);
+                            have_md = 1;
+                        }
                     }
                 }
                 free(receiver);
@@ -2434,7 +3218,14 @@ int noll_lsp_run(const char *executable_path){
                     }
                 }
                 if (!have_md){
-                    /* parameter of some function */
+                    DeclHit hit;
+                    if (resolve_plain_decl(doc, word, &hit)){
+                        hover_md_decl_src(hit.decl, &md, (hit.path && doc->uri && strcmp(hit.path, doc->uri) != 0) ? hit.path : NULL);
+                        have_md = 1;
+                    }
+                }
+                if (!have_md){
+                    /* parameter of some function (own file, then imports) */
                     for (size_t i = 0; i < index->count && !have_md; i++){
                         const Decl *fd = &index->items[i];
                         for (size_t pi = 0; pi < fd->param_count; pi++){
@@ -2447,13 +3238,29 @@ int noll_lsp_run(const char *executable_path){
                             }
                         }
                     }
+                    for (size_t ii = 0; ii < doc->import_count && !have_md; ii++){
+                        ImportedFile *e = &doc->imports[ii];
+                        for (size_t i = 0; i < e->index.count && !have_md; i++){
+                            const Decl *fd = &e->index.items[i];
+                            for (size_t pi = 0; pi < fd->param_count; pi++){
+                                if (strcmp(fd->params[pi].name, word) == 0){
+                                    sb_printf(&md, "```noll\n%s: %s\n```\n\n**parametr** — `%s` funksiyasının parametri.\n\n```noll\n%s\n```\n\n**Fayl:** `%s`",
+                                              word, fd->params[pi].type && fd->params[pi].type[0] ? fd->params[pi].type : "f64",
+                                              fd->name, fd->signature ? fd->signature : fd->name,
+                                              e->path ? e->path : "");
+                                    have_md = 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
                 if (!have_md){
                     const DocEntry *e = kb_find(word);
                     if (e){ hover_md_kb(e, &md); have_md = 1; }
                 }
             }
-            if (doc && !have_md && !word && !suppressed){
+            if (doc && !have_md && !word && !suppressed && have_pos){
                 long op_start = 0;
                 const char *op = symbol_at(doc_text, want_line, want_char < 0 ? 0 : want_char, &op_start);
                 if (op){
@@ -2478,76 +3285,138 @@ int noll_lsp_run(const char *executable_path){
             SB r;
             sb_init(&r);
             int done = 0;
-            if (word && !suppressed){
-                if (method_is(method, "textDocument/typeDefinition")){
-                    const Decl *td = find_type_decl(index, word);
-                    if (!td){
-                        char *tn = NULL;
-                        const char *rt = resolve_var_type(index, word);
-                        if (rt && rt[0]) tn = xstrdup_range(rt, rt + strlen(rt));
-                        const Decl *ld = find_decl(index, word, strlen(word));
-                        if (!td && ld && ld->type_name && ld->type_name[0])
-                            td = find_type_decl(index, ld->type_name);
-                        if (!td && tn) td = find_type_decl(index, tn);
-                        free(tn);
-                    }
-                    if (td){
-                        sb_location(&r, doc, td->line, td->col_start, td->col_end);
+            if (have_pos){
+                char *imp_content = NULL;
+                long ics = 0, ice = 0;
+                if (import_string_at(doc_text, want_line, want_char < 0 ? 0 : want_char, &imp_content, &ics, &ice)){
+                    (void)ics; (void)ice;
+                    char *doc_path = uri_to_path(doc->uri);
+                    char *resolved = resolve_import_path(doc_path, imp_content);
+                    free(doc_path);
+                    if (resolved){
+                        char *furi = uri_from_path(resolved);
+                        sb_location_ex(&r, furi, "", 0, 0, 0);
+                        free(furi);
                         done = 1;
                     }
+                    free(resolved);
+                    free(imp_content);
+                }
+            }
+            if (!done && word && !suppressed){
+                if (method_is(method, "textDocument/typeDefinition")){
+                    DeclHit hit;
+                    if (resolve_type_hit(doc, word, &hit)){
+                        sb_location_ex(&r, hit.uri, hit.text, hit.decl->line, hit.decl->col_start, hit.decl->col_end);
+                        done = 1;
+                    } else {
+                        /* variable -> its annotated type */
+                        DeclHit ohit;
+                        const Decl *owner = owner_type_for_receiver(doc, word, &ohit);
+                        if (owner && ohit.decl){
+                            sb_location_ex(&r, ohit.uri, ohit.text, ohit.decl->line, ohit.decl->col_start, ohit.decl->col_end);
+                            done = 1;
+                        } else {
+                            char *tn = NULL;
+                            const char *rt = resolve_var_type(index, word);
+                            if (rt && rt[0]) tn = xstrdup_range(rt, rt + strlen(rt));
+                            const Decl *ld = find_decl(index, word, strlen(word));
+                            if (!tn && ld && ld->type_name && ld->type_name[0])
+                                tn = xstrdup_range(ld->type_name, ld->type_name + strlen(ld->type_name));
+                            if (tn && resolve_type_hit(doc, tn, &hit)){
+                                sb_location_ex(&r, hit.uri, hit.text, hit.decl->line, hit.decl->col_start, hit.decl->col_end);
+                                done = 1;
+                            }
+                            free(tn);
+                        }
+                    }
                 } else {
-                    /* member definition first when after a dot */
                     char *receiver = NULL;
                     int after_dot = preceded_by_dot(doc_text, want_line, word_cs, &receiver);
                     const Named *mem = NULL;
                     const Decl *owner = NULL;
+                    DeclHit ohit;
+                    memset(&ohit, 0, sizeof(ohit));
                     if (after_dot){
-                        if (receiver) owner = find_type_decl(index, receiver);
-                        if (!owner && receiver){
-                            const char *tn = resolve_var_type(index, receiver);
-                            if (tn && tn[0]) owner = find_type_decl(index, tn);
+                        ImportedFile *imp = receiver ? find_import_by_alias(doc, receiver) : NULL;
+                        if (imp){
+                            const Decl *dd = find_decl(&imp->index, word, strlen(word));
+                            if (dd){
+                                sb_location_ex(&r, imp->uri, imp->text ? imp->text : "", dd->line, dd->col_start, dd->col_end);
+                                done = 1;
+                            }
                         }
-                        if (owner)
-                            for (size_t i = 0; i < owner->member_count; i++)
-                                if (strcmp(owner->members[i].name, word) == 0){ mem = &owner->members[i]; break; }
-                        if (!mem){
-                            for (size_t i = 0; i < index->count && !mem; i++){
-                                const Decl *cand = &index->items[i];
-                                if (!cand->member_count) continue;
-                                for (size_t mi = 0; mi < cand->member_count; mi++)
-                                    if (strcmp(cand->members[mi].name, word) == 0){
-                                        owner = cand; mem = &cand->members[mi]; break;
+                        if (!done){
+                            owner = owner_type_for_receiver(doc, receiver, &ohit);
+                            if (owner)
+                                for (size_t i = 0; i < owner->member_count; i++)
+                                    if (strcmp(owner->members[i].name, word) == 0){ mem = &owner->members[i]; break; }
+                            if (!mem){
+                                for (size_t i = 0; i < index->count && !mem; i++){
+                                    const Decl *cand = &index->items[i];
+                                    if (!cand->member_count) continue;
+                                    for (size_t mi = 0; mi < cand->member_count; mi++)
+                                        if (strcmp(cand->members[mi].name, word) == 0){ owner = cand; mem = &cand->members[mi]; break; }
+                                }
+                                if (mem && owner){
+                                    sb_location(&r, doc, mem->line, mem->col_start, mem->col_end);
+                                    done = 1;
+                                    mem = NULL;
+                                    owner = NULL;
+                                }
+                            }
+                            if (!mem && !done){
+                                for (size_t ii = 0; ii < doc->import_count && !mem; ii++){
+                                    ImportedFile *e = &doc->imports[ii];
+                                    for (size_t ci = 0; ci < e->index.count && !mem; ci++){
+                                        const Decl *cand = &e->index.items[ci];
+                                        if (!cand->member_count) continue;
+                                        for (size_t mi = 0; mi < cand->member_count; mi++)
+                                            if (strcmp(cand->members[mi].name, word) == 0){ owner = cand; mem = &cand->members[mi]; ohit.uri = e->uri; ohit.text = e->text ? e->text : ""; break; }
                                     }
+                                }
+                            }
+                            if (mem && owner){
+                                sb_location_ex(&r, ohit.uri, ohit.text, mem->line, mem->col_start, mem->col_end);
+                                done = 1;
                             }
                         }
                     }
                     free(receiver);
-                    if (mem){
-                        sb_location(&r, doc, mem->line, mem->col_start, mem->col_end);
-                        done = 1;
-                    } else {
+                    if (!done){
                         const Decl *d = find_decl(index, word, strlen(word));
                         if (d){
                             sb_location(&r, doc, d->line, d->col_start, d->col_end);
                             done = 1;
-                        } else {
-                            /* parameter definition */
-                            for (size_t i = 0; i < index->count && !done; i++){
-                                const Decl *fd = &index->items[i];
-                                for (size_t pi = 0; pi < fd->param_count; pi++)
-                                    if (strcmp(fd->params[pi].name, word) == 0){
-                                        sb_location(&r, doc, fd->params[pi].line, fd->params[pi].col_start, fd->params[pi].col_end);
-                                        done = 1;
-                                        break;
-                                    }
-                            }
+                        }
+                    }
+                    if (!done){
+                        DeclHit hit;
+                        if (resolve_plain_decl(doc, word, &hit)){
+                            sb_location_ex(&r, hit.uri, hit.text, hit.decl->line, hit.decl->col_start, hit.decl->col_end);
+                            done = 1;
+                        }
+                    }
+                    if (!done){
+                        for (size_t i = 0; i < index->count && !done; i++){
+                            const Decl *fd = &index->items[i];
+                            for (size_t pi = 0; pi < fd->param_count; pi++)
+                                if (strcmp(fd->params[pi].name, word) == 0){
+                                    sb_location(&r, doc, fd->params[pi].line, fd->params[pi].col_start, fd->params[pi].col_end);
+                                    done = 1;
+                                    break;
+                                }
                         }
                     }
                 }
             }
             result = done ? r.buf : strdup("null");
-            if (done) { /* r.buf owned */ } else sb_free(&r);
+            if (!done) sb_free(&r);
         } else if (doc && method_is(method, "textDocument/completion")){
+            char *file_result = (doc && have_pos) ? build_import_path_completions(doc, want_line, want_char < 0 ? 0 : want_char) : NULL;
+            if (file_result){
+                result = file_result;
+            } else {
             SB r;
             sb_init(&r);
             sb_adds(&r, "{\"isIncomplete\":false,\"items\":[");
@@ -2561,22 +3430,53 @@ int noll_lsp_run(const char *executable_path){
                     cursor_byte = ls ? ((doc_text + cursor_off) - ls) : 0;
                 }
                 long probe_col = word ? word_cs : cursor_byte;
+                if (word && have_pos){
+                    long before = cursor_byte - word_cs;
+                    if (before < 0) before = 0;
+                    if (before < (long)plen) plen = (size_t)before;
+                }
                 char *receiver = NULL;
                 int after_dot = have_pos ? preceded_by_dot(doc_text, want_line, probe_col, &receiver) : 0;
                 if (after_dot){
-                    const Decl *owner = NULL;
-                    if (receiver) owner = find_type_decl(index, receiver);
-                    if (!owner && receiver){
-                        const char *tn = resolve_var_type(index, receiver);
-                        if (tn && tn[0]) owner = find_type_decl(index, tn);
+                    int alias_done = 0;
+                    if (receiver){
+                        ImportedFile *imp = find_import_by_alias(doc, receiver);
+                        if (imp){
+                            size_t pub_count = 0;
+                            for (size_t i = 0; i < imp->index.count; i++)
+                                if (strstr(imp->index.items[i].kind, "pub")) pub_count++;
+                            for (size_t i = 0; i < imp->index.count; i++){
+                                const Decl *d = &imp->index.items[i];
+                                if (pub_count > 0 && !strstr(d->kind, "pub")) continue;
+                                if (plen && strncmp(d->name, prefix, plen) != 0) continue;
+                                SB md;
+                                sb_init(&md);
+                                hover_md_decl_src(d, &md, imp->path);
+                                append_completion(&r, &first, 5, decl_completion_kind(d), d->name, d->signature, md.buf, d->name, 0);
+                                sb_free(&md);
+                            }
+                            alias_done = 1;
+                        }
                     }
-                    if (owner){
-                        append_member_completions(&r, &first, owner, prefix, plen);
-                    } else {
-                        for (size_t i = 0; i < index->count; i++){
-                            const Decl *cand = &index->items[i];
-                            if (strstr(cand->kind, "struct") || strstr(cand->kind, "union") || strstr(cand->kind, "enum"))
-                                append_member_completions(&r, &first, cand, prefix, plen);
+                    if (!alias_done){
+                        DeclHit ohit;
+                        const Decl *owner = owner_type_for_receiver(doc, receiver, &ohit);
+                        if (owner){
+                            append_member_completions(&r, &first, owner, prefix, plen);
+                        } else {
+                            for (size_t i = 0; i < index->count; i++){
+                                const Decl *cand = &index->items[i];
+                                if (strstr(cand->kind, "struct") || strstr(cand->kind, "union") || strstr(cand->kind, "enum"))
+                                    append_member_completions(&r, &first, cand, prefix, plen);
+                            }
+                            for (size_t ii = 0; ii < doc->import_count; ii++){
+                                ImportedFile *e = &doc->imports[ii];
+                                for (size_t i = 0; i < e->index.count; i++){
+                                    const Decl *cand = &e->index.items[i];
+                                    if (strstr(cand->kind, "struct") || strstr(cand->kind, "union") || strstr(cand->kind, "enum"))
+                                        append_member_completions(&r, &first, cand, prefix, plen);
+                                }
+                            }
                         }
                     }
                 } else {
@@ -2622,6 +3522,19 @@ int noll_lsp_run(const char *executable_path){
                             append_completion(&r, &first, 20, decl_completion_kind(d), d->name, d->signature, md.buf, d->name, 0);
                             sb_free(&md);
                         }
+                        for (size_t ii = 0; ii < doc->import_count; ii++){
+                            ImportedFile *e = &doc->imports[ii];
+                            if (e->alias) continue;
+                            for (size_t di = 0; di < e->index.count; di++){
+                                const Decl *d = &e->index.items[di];
+                                if (plen && strncmp(d->name, prefix, plen) != 0) continue;
+                                SB md;
+                                sb_init(&md);
+                                hover_md_decl_src(d, &md, e->path);
+                                append_completion(&r, &first, 21, decl_completion_kind(d), d->name, d->signature, md.buf, d->name, 0);
+                                sb_free(&md);
+                            }
+                        }
                         for (size_t di = 0; di < index->count; di++){
                             const Decl *d = &index->items[di];
                             for (size_t pi = 0; pi < d->param_count; pi++){
@@ -2645,12 +3558,27 @@ int noll_lsp_run(const char *executable_path){
                             append_completion(&r, &first, 11, 25, d->name, d->signature, md.buf, d->name, 0);
                             sb_free(&md);
                         }
+                        for (size_t ii = 0; ii < doc->import_count; ii++){
+                            ImportedFile *e = &doc->imports[ii];
+                            if (e->alias) continue;
+                            for (size_t di = 0; di < e->index.count; di++){
+                                const Decl *d = &e->index.items[di];
+                                if (!strstr(d->kind, "struct") && !strstr(d->kind, "union") && !strstr(d->kind, "enum")) continue;
+                                if (plen && strncmp(d->name, prefix, plen) != 0) continue;
+                                SB md;
+                                sb_init(&md);
+                                hover_md_decl_src(d, &md, e->path);
+                                append_completion(&r, &first, 11, 25, d->name, d->signature, md.buf, d->name, 0);
+                                sb_free(&md);
+                            }
+                        }
                     }
                 }
                 free(receiver);
             }
             sb_adds(&r, "]}");
             result = r.buf;
+            }
         } else if (method_is(method, "textDocument/completionItem/resolve")){
             char *label = NULL;
             const char *lat = json_find_key(body, "label");
@@ -2674,14 +3602,21 @@ int noll_lsp_run(const char *executable_path){
                 sb_free(&md);
             } else {
                 const Decl *d = NULL;
+                DeclHit rhit;
+                memset(&rhit, 0, sizeof(rhit));
                 if (doc && label) d = find_decl(index, label, strlen(label));
+                if (!d && doc && label && resolve_plain_decl(doc, label, &rhit)) d = rhit.decl;
+                if (!d && label){
+                    for (size_t di3 = 0; di3 < g_doc_count && !d; di3++)
+                        if (resolve_plain_decl(&g_docs[di3], label, &rhit)) d = rhit.decl;
+                }
                 if (d){
                     kind = decl_completion_kind(d);
                     sb_printf(&r, ",\"kind\":%d,\"detail\":", kind);
                     sb_quoted(&r, d->signature ? d->signature : "");
                     SB md;
                     sb_init(&md);
-                    hover_md_decl(d, &md);
+                    hover_md_decl_src(d, &md, (rhit.decl == d && rhit.path && doc && doc->uri && strcmp(rhit.path, doc->uri) != 0) ? rhit.path : NULL);
                     sb_adds(&r, ",\"documentation\":{\"kind\":\"markdown\",\"value\":");
                     sb_quoted(&r, md.buf ? md.buf : "");
                     sb_adds(&r, "}}");
@@ -2703,11 +3638,41 @@ int noll_lsp_run(const char *executable_path){
                 const char *sig = NULL;
                 const Decl *fd = find_decl(index, call_name, call_nlen);
                 const DocEntry *e = fd ? NULL : kb_find(call_name);
+                DeclHit shit;
+                memset(&shit, 0, sizeof(shit));
+                if (!fd && !e){
+                    char *dot = strchr(call_name, '.');
+                    if (dot){
+                        *dot = '\0';
+                        ImportedFile *imp = find_import_by_alias(doc, call_name);
+                        if (imp) fd = find_decl(&imp->index, dot + 1, strlen(dot + 1));
+                        if (!fd){
+                            DeclHit ohit;
+                            const Decl *owner = owner_type_for_receiver(doc, call_name, &ohit);
+                            if (owner){
+                                for (size_t mi = 0; mi < owner->member_count; mi++){
+                                    if (strcmp(owner->members[mi].name, dot + 1) == 0){
+                                        static char sigbuf[512];
+                                        snprintf(sigbuf, sizeof(sigbuf), "%s.%s(%s)", owner->name, owner->members[mi].name,
+                                                 owner->members[mi].type ? owner->members[mi].type : "");
+                                        sig = sigbuf;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        *dot = '.';
+                    } else if (resolve_plain_decl(doc, call_name, &shit)) {
+                        fd = shit.decl;
+                    }
+                }
                 const Named *params = NULL;
                 size_t param_count = 0;
                 Range *ranges = NULL;
                 size_t nr = 0;
-                if (fd){
+                if (!fd && !e && sig){
+                    nr = split_signature_params(sig, &ranges);
+                } else if (fd){
                     sig = fd->signature;
                     params = fd->params;
                     param_count = fd->param_count;
@@ -2863,8 +3828,8 @@ int noll_lsp_run(const char *executable_path){
             sb_init(&r);
             sb_addc(&r, '[');
             int first = 1;
-            for (size_t di2 = 0; di2 < doc_count; di2++){
-                const LspDoc *anydoc = &docs[di2];
+            for (size_t di2 = 0; di2 < g_doc_count; di2++){
+                const LspDoc *anydoc = &g_docs[di2];
                 const char *anytext = anydoc->text ? anydoc->text : "";
                 for (size_t i = 0; i < anydoc->index.count; i++){
                     const Decl *d = &anydoc->index.items[i];
@@ -2876,6 +3841,24 @@ int noll_lsp_run(const char *executable_path){
                     (void)anytext;
                     sb_addc(&r, '}');
                     first = 0;
+                }
+            }
+            for (size_t di2 = 0; di2 < g_doc_count; di2++){
+                const LspDoc *anydoc = &g_docs[di2];
+                for (size_t ii = 0; ii < anydoc->import_count; ii++){
+                    const ImportedFile *e = &anydoc->imports[ii];
+                    if (!e->path) continue;
+                    if (find_doc(g_docs, g_doc_count, e->uri) >= 0) continue;
+                    for (size_t i = 0; i < e->index.count; i++){
+                        const Decl *d = &e->index.items[i];
+                        if (query && query[0] && !strstr(d->name, query)) continue;
+                        sb_printf(&r, "%s{\"name\":", first ? "" : ",");
+                        sb_quoted(&r, d->name);
+                        sb_printf(&r, ",\"kind\":%d,\"location\":", symbol_kind_of(d));
+                        sb_location_ex(&r, e->uri, e->text ? e->text : "", d->line, d->col_start, d->col_end);
+                        sb_addc(&r, '}');
+                        first = 0;
+                    }
                 }
             }
             sb_addc(&r, ']');
@@ -2902,11 +3885,12 @@ int noll_lsp_run(const char *executable_path){
         free(id_raw);
         free(body);
     }
-    for (size_t i = 0; i < doc_count; i++){
-        index_free(&docs[i].index);
-        free(docs[i].uri);
-        free(docs[i].text);
+    for (size_t i = 0; i < g_doc_count; i++){
+        index_free(&g_docs[i].index);
+        free_doc_imports(&g_docs[i]);
+        free(g_docs[i].uri);
+        free(g_docs[i].text);
     }
-    free(docs);
+    free(g_docs);
     return 0;
 }
